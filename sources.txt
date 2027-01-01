@@ -1,0 +1,27 @@
+# Paths copied from omega-mv by sync.sh.
+gpu/spirv
+gpu/intel/xe
+examples/uncol/vecadd.cu
+gpu/tile/compiler.units
+gpu/tile/tilec.om
+gpu/tile/sha256_dyn.om
+gpu/tile/ir.om
+gpu/tile/omg_strand.om
+gpu/tile/budget.om
+gpu/tile/chip_cache.om
+gpu/tile/physics.om
+gpu/tile/synth.om
+gpu/tile/emit_spv.om
+gpu/tile/emit_xe.om
+gpu/tile/sm121_addresses.om
+gpu/tile/emit_sm121.om
+gpu/tile/sm90_kern.om
+gpu/tile/emit_sm90.om
+gpu/tile/emit_a64.om
+gpu/targets.om
+seed/ng/target
+om/encoder/bw_enc_sm121.om
+seed/build/common.om
+seed/build/gpucoord.om
+docs/evidence/intel-xe-investigation-202612/xe_swsb_rules.omev2
+LICENSE

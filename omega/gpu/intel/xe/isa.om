@@ -1,0 +1,35 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note Exact regeneration check. External IGA decode remains a separate requirement.
+fn main to int
+if ne argcnt 3
+ret 2
+end
+if argis 1 temit
+k = kernel 2
+if eq k 0
+ret 2
+end
+n = encode k
+if ne write 1 gkbin 0 n long n
+ret 3
+end
+ret 0
+end
+if argis 1 tcheck
+sz = readfile 2
+if lt sz 0
+ret 3
+end
+for i ulong 6
+n = encode add i 1
+if eq sz long n
+if same n
+ret 0
+end
+end
+end
+ret 1
+end
+ret 2
+end

@@ -1,0 +1,152 @@
+diff -ru a/gpu/intel/xe/encode.om b/gpu/intel/xe/encode.om
+--- a/gpu/intel/xe/encode.om
++++ b/gpu/intel/xe/encode.om
+@@ -184,7 +184,7 @@
+ end
+ 
+ note vadd.iga is an independent assembler fixture. Keep two loads in flight.
+-fn vadd to void
++fn vadd_k to void
+ inst 0x80101969 0x04058270 0x05100204 0x00020002
+ inst 0x80101940 0x06050770 0x07100404 0x104
+ inst 0x80132031 0x140c0000 0xfb000614 0
+@@ -314,7 +314,7 @@
+ inst 0x800c0061 0x02054020 0 0x76543210
+ inst 0x800c1940 0x02858220 0x02100204 8
+ if eq k 1
+-vadd
++vadd_k
+ end
+ if or eq k 2 eq k 4
+ reduce eq k 4
+diff -ru a/gpu/spirv/icd_link.om b/gpu/spirv/icd_link.om
+--- a/gpu/spirv/icd_link.om
++++ b/gpu/spirv/icd_link.om
+@@ -209,46 +209,48 @@
+ ins 0xd65f03c0
+ end
+ 
+-note System V AMD64. omc stores arguments in the caller frame at -8, -16, -24, -32.
++note System V AMD64. Omega 2.1.7 passes slot in r14, frame in r13, workspace in r12, length in r10.
++note The gate keeps every register the driver may change, so the caller sees only rax move.
+ fn x86 to void
+-demand gt srcword 96 8 654
++demand gt srcword 96 8 546
+ demand eq srcword 18 2 62
+-demand eq srcword 512 8 0x48e5894855eb8949
+-demand eq srcword 520 6 0x100ec81
+-demand eq srcword 526 7 0xfffffff8838b49
+-demand eq srcword 582 2 0xb848
+-demand eq srcword 584 8 0x4f4d494344303031
+-demand eq srcword 652 2 0xc3c9
++demand eq srcword 512 2 0xb949
++demand eq srcword 514 8 0x4f4d494344303031
++demand eq srcword 522 8 0x3e90574ce394d
++demand eq srcword 530 8 0x72bfc3c0310000
+ ufield add orig 512 1 233
+ ufield add orig 513 4 sub gate add orig 517
+-emit 4 0xf8458b48
+-emit 3 0xc08548
+-note The two-way slot check precedes the indexed GOT read.
+-emit 2 0x0575
+-emit 4 0xe8458b48
+-emit 1 0xc3
+-emit 3 0xf88348
++note Slot 0 returns the workspace. The slot check precedes the indexed GOT read.
++emit 3 0xf6854d
++emit 2 0x0475
++emit 4 0xc3e0894c
++emit 3 0xfe8349
+ emit 1 imports
+ emit 2 0x0576
+-emit 4 0xffc88348
+-emit 1 0xc3
+-emit 4 0xc51c8b4c
++emit 5 0xc3ffc88348
++note push rcx rdx rsi rdi r8 r9 r10 r11, then r11 = GOT entry of the slot
++emit 4 0x57565251
++emit 8 0x5341524151415041
++emit 4 0xf51c8b4e
+ ins add base got
+-emit 4 0xf0558b4c
++note frame: rbp, 16-byte alignment, stack arguments nine, eight and seven
+ emit 4 0xe5894855
+ emit 4 0xf0e48348
+ emit 4 0x08ec8348
+-emit 4 0x4072ff41
+-emit 4 0x3872ff41
+-emit 4 0x3072ff41
+-emit 4 0x007a8b49
+-emit 4 0x08728b49
+-emit 4 0x10528b49
+-emit 4 0x184a8b49
+-emit 4 0x20428b4d
+-emit 4 0x284a8b4d
++emit 4 0x4075ff41
++emit 4 0x3875ff41
++emit 4 0x3075ff41
++note rdi rsi rdx rcx r8 r9 = frame 0 to 5, then call r11
++emit 4 0x007d8b49
++emit 4 0x08758b49
++emit 4 0x10558b49
++emit 4 0x184d8b49
++emit 4 0x20458b4d
++emit 4 0x284d8b4d
+ emit 3 0xd3ff41
+-emit 2 0xc3c9
++emit 1 0xc9
++emit 8 0x584159415a415b41
++emit 5 0xc3595a5e5f
+ end
+ 
+ fn main to int
+@@ -269,11 +271,10 @@
+ note the calling thread. Require the exact program return sequence and use Linux
+ note exit_group at that return site. Never scan text or change a literal in data.
+ if x
+-demand eq srcword sub nbytes 15 4 0x48c78948
+-demand eq srcword sub nbytes 11 1 0xb8
+-demand eq srcword sub nbytes 10 8 60
++demand eq srcword sub nbytes 10 4 0xb8c78948
++demand eq srcword sub nbytes 6 4 60
+ demand eq srcword sub nbytes 2 2 0x050f
+-quad sub k 10 231
++ufield sub k 6 4 231
+ else
+ demand eq srcword sub nbytes 8 8 0xd4000001d2800ba8
+ ufield sub k 8 4 0xd2800bc8
+diff -ru a/gpu/spirv/llm-gate.sh b/gpu/spirv/llm-gate.sh
+--- a/gpu/spirv/llm-gate.sh
++++ b/gpu/spirv/llm-gate.sh
+@@ -20,8 +20,8 @@
+   *) echo "Use --omega, --opencl PROFILE PLATFORM DEVICE [--sweep], --opencl-controls pocl-exercise PLATFORM DEVICE, --preflight or --xe-probe." >&2; exit 1 ;;
+ esac
+ case "${OMEGA_KIT_TARGET:-$(uname -m)}" in
+-  aarch64|arm64) compiler=seed/out/omc; pin=df7fc6588cb997b19993179271e9563af0fbc75ca4e87d600138fd0c57a0e26b; target= ;;
+-  x86_64|amd64) compiler=seed/out/omc-x86_64; pin=0ce91b81b85fd00dd83a6286f4274d47f7bd0ad8e05a95c4927e49a1cb7d6429; target='target x86linux' ;;
++  aarch64|arm64) compiler=seed/out/omc; pin=d459d32ddf26cc98a3f7402f525a0a16d65ce8184adda2c4f519be47a423a374; target= ;;
++  x86_64|amd64) compiler=seed/out/omc-x86_64; pin=8364b5de1610772698da89736368ca61ee89505e72c5a37eefc8d0b913ee2390; target='target x86linux' ;;
+   *) exit 2 ;;
+ esac
+ compiler=${OMC:-$compiler}
+diff -ru a/gpu/spirv/verify.om b/gpu/spirv/verify.om
+--- a/gpu/spirv/verify.om
++++ b/gpu/spirv/verify.om
+@@ -472,7 +472,7 @@
+ put voffset dst off
+ end
+ 
+-fn vstore p ulong to void
++fn vstore_v p ulong to void
+ ptr = vid add p 1
+ v = vid add p 2
+ if ne get tags ptr 22
+@@ -690,7 +690,7 @@
+ put gst 16 5
+ ret
+ end
+-vstore p
++vstore_v p
+ ret
+ end
+ vresult p op wc

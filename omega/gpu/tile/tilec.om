@@ -1,0 +1,2150 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+note gpu/tile/tilec.om: Pure seeded OM-2 Physics-Synthesizing, Proof-Carrying Tile Compiler CLI.
+note Link order (Linux AArch64):
+note   cat si/directives/om2.om $(cat gpu/tile/compiler.units) gpu/tile/tilec.om | seed/out/omc > tilec
+note Link order (macOS Apple Silicon):
+note   { printf 'target a64macos\nom2\n'; cat $(cat gpu/tile/compiler.units) gpu/tile/tilec.om; } | ~/.local/bin/omc > tilec
+
+global tc_arg uchar 512
+global tc_chips_path uchar 512
+global tc_chips_len ulong 1
+global tc_chip_name uchar 64
+global tc_chip_len ulong 1
+global tc_op_name uchar 64
+global tc_op_len ulong 1
+global tc_cert_path uchar 512
+global tc_cert_len ulong 1
+global tc_out_path uchar 512
+global tc_out_len ulong 1
+global tc_hxp_path uchar 512
+global tc_hxp_len ulong 1
+global tc_memo_path uchar 512
+global tc_memo_len ulong 1
+global tc_file_path uchar 512
+global tc_file_len ulong 1
+global tc_hex_flag ulong 1
+global tc_codec_name uchar 64
+global tc_codec_len ulong 1
+global tc_mut_flag ulong 1
+global tc_sem_save uchar 32
+global tc_tmp_buf uchar *
+global tc_pass_cnt ulong 1
+global tc_ctrl_cnt ulong 1
+
+text tc_def_chips "seed/ng/target/chips.tsv"
+text tc_tmp_cert "/tmp/omega_tilec_selftest.om3c"
+text tc_tmp_fut "/tmp/omega_tilec_future_2030.tsv"
+text tc_tmp_omch "/tmp/omega_tilec_selftest.omch"
+text tc_tmp_memo "/tmp/omega_tilec_selftest_memo"
+text tc_fut_row "future-chip-2030\tFutureCorp\tQuantum-2030\t1\t21\tintel-xe\t128\t128\t262144\t16\t256\t32768\t128\t393225\tAdded dynamically without compiler recompile\n"
+
+text tc_def_omev "docs/evidence/intel-xe-investigation-202612/xe_swsb_rules.omev2"
+text tc_def_evp "gpu/intel/xe/proofs/xe_swsb_rules.evp"
+text tc_def_xroot "64a275917f3377e8ffe226e49e1ca7ef2eae9677eddc51fa26de35ef31d282d6"
+text tc_cmd_check "check"
+text tc_cmd_emit_spv "emit-spv"
+text tc_cmd_emit_xe "emit-xe"
+text tc_cmd_vxe "verify-xe"
+text tc_cmd_emit_sm121 "emit-sm121"
+text tc_cmd_emit_sm90 "emit-sm90"
+text tc_cmd_emit_a64 "emit-a64"
+text tc_cmd_vcert "verify-cert"
+text tc_cmd_matrix "matrix"
+text tc_cmd_bake "bake-chips"
+text tc_cmd_self "selftest"
+text tc_cmd_pack_omg "pack-omg"
+text tc_cmd_verify_omg "verify-omg"
+text tc_cmd_emit_sm121_omg "emit-sm121-omg"
+text tc_cmd_close_loop "close-loop"
+text tc_cmd_convert_omg "convert-omg"
+text tc_cmd_extract_omg "extract-omg"
+
+text tc_fl_chips "--chips"
+text tc_fl_chip "--chip"
+text tc_fl_op "--op"
+text tc_fl_cert "--cert"
+text tc_fl_out "--out"
+text tc_fl_hxp "--hxp"
+text tc_fl_memo "--memo"
+text tc_fl_hex "--hex"
+text tc_fl_codec "--codec"
+text tc_cd_sp2 "sp2"
+text tc_cd_nvfp4 "nvfp4"
+text tc_cd_ptq1 "ptq1"
+text tc_cd_w4 "w4"
+text tc_cd_ck03 "ck03"
+text tc_cd_fp8 "fp8"
+text tc_fl_mut "--mutant"
+text tc_fl_mutst "--mutant-stall"
+text tc_fl_file "--file"
+text tc_fl_omev "--omev2"
+text tc_fl_evp "--evp"
+text tc_fl_root "--require-root"
+text tc_fl_xevb "--seal-xevb"
+
+text tc_id_xe1 "intel-xe-alchemist"
+text tc_id_xe2 "intel-xe2"
+text tc_id_b60 "intel-xe2-b60"
+text tc_id_xe3 "intel-xe3-ptl"
+text tc_id_cri "intel-xe3p-cri"
+text tc_id_sm121 "sm121"
+text tc_id_h200 "h200-sxm"
+text tc_id_mi300x "amd-mi300x"
+text tc_id_x64 "intel-x64"
+text tc_id_grace "grace-x925"
+text tc_id_apple "apple-m"
+text tc_id_fut "future-chip-2030"
+
+text tc_s_usage "usage: tilec check --chips <tsv|omch> --chip <id> --op <op> [--cert <out.om3c>]\n       tilec emit-spv|emit-xe|emit-sm121|emit-sm90|emit-a64 --chips <tsv|omch> --chip <id> --op <op> --out <file|-> [--cert <out.om3c>] [--memo <dir>] [--mutant]\n       tilec verify-xe [--chips <tsv|omch>] --chip <id> --file <eu.bin> [--omev2 <file.omev2>] [--evp <file.evp>] [--require-root <hex64>] [--seal-xevb <out.xevb>]\n       tilec bake-chips [--chips <tsv>] --out <out.omch>\n       tilec verify-cert <cert.om3c>\n       tilec matrix [--chips <tsv|omch>] [--op <op>]\n       tilec selftest [--chips <tsv|omch>]\n"
+text tc_s_ok "TILEC_CHECK PASS chip="
+text tc_s_ref "TILEC_CHECK FAIL chip="
+text tc_s_spv_ok "TILEC_EMIT_SPV PASS chip="
+text tc_s_spv_sg " sg="
+text tc_s_spv_nb " bytes="
+text tc_s_spv_nw " words="
+text tc_s_spv_sha " spv_sha256="
+text tc_s_xe_ok "TILEC_EMIT_XE PASS chip="
+text tc_s_xe_fail "TILEC_EMIT_XE FAIL chip="
+text tc_s_xe_ni " eu_insts="
+text tc_s_xe_grf " max_grf="
+text tc_s_xe_sb " sbid_sync="
+text tc_s_xe_sl "/"
+text tc_s_xe_dp " dpas="
+text tc_s_xe_sha " xe_sha256="
+text tc_s_xe_err " audit="
+text tc_s_sm_ok "TILEC_EMIT_SM121 PASS chip="
+text tc_s_sm_ni " sass_insts="
+text tc_s_sm_reg " max_reg="
+text tc_s_sm_sha " sass_sha256="
+text tc_s_sm90_ok "TILEC_EMIT_SM90 PASS chip="
+text tc_s_sm90_bk " blk="
+text tc_s_sm90_ld " ldgs="
+text tc_s_a64_ok "TILEC_EMIT_A64 PASS chip="
+text tc_s_a64_fail "TILEC_EMIT_A64 FAIL chip="
+text tc_s_a64_ni " neon_insts="
+text tc_s_a64_tbl " tbl="
+text tc_s_a64_sha " a64_sha256="
+text tc_s_unsupported "Unsupported operation for this backend\n"
+text tc_s_memo_hit " memo=HIT"
+text tc_s_memo_st " memo=STORE"
+text tc_s_op " op="
+text tc_s_peak " peak_regs="
+text tc_s_avail " avail_regs="
+text tc_s_spill " spills="
+text tc_s_smem " smem="
+text tc_s_l2 " l2_kb="
+text tc_s_cryst " cryst_b="
+text tc_s_icap " icap_b="
+text tc_s_sem " semantic_id="
+text tc_s_cert " cert_fnv64=0x"
+text tc_s_rc " rc="
+text tc_s_rsn " reason="
+text tc_s_vc_ok "OM3C01_TILE_VERIFY PASS op="
+text tc_s_vc_fail "OM3C01_TILE_VERIFY FAIL rc=61\n"
+text tc_s_ctag " chip_tag=0x"
+text tc_s_mh "TILEC_MATRIX chips="
+text tc_s_mr "  chip="
+text tc_s_pass " PASS"
+text tc_s_fail " FAIL("
+text tc_s_rp ")"
+text tc_s_sf_ok "TILEC_SELFTEST PASS positive="
+text tc_s_sf_ct " controls="
+text tc_s_sf_c "/23 zero_spill=PROVED nocaps_256node=PROVED superopt_4368=PROVED om3c01=96B tamper_kill=8/8 future_chip_2030=OK spv_emit=8/8 xe_isa=8/8 swsb_kill=PASS verify_xe=PASS sm121_sass=4/4 sm90_sass=7/7 a64_neon=PASS\n"
+text tc_s_vxe_ok "TILEC_VERIFY_XE PASS chip="
+text tc_s_vxe_fail "TILEC_VERIFY_XE FAIL chip="
+text tc_s_vxe_bc " bc="
+text tc_s_vxe_err " err_inst="
+text tc_s_sf_bad "TILEC_SELFTEST FAIL step="
+text tc_s_pack_omg_ok "TILEC_PACK_OMG PASS op="
+text tc_s_vomg_ok "TILEC_VERIFY_OMG PASS bytes="
+text tc_s_vomg_fail "TILEC_VERIFY_OMG FAIL rc=61\n"
+text tc_s_cl_ok "TILEC_CLOSE_LOOP PASS hex_bytes="
+text tc_s_cl_eq " exact_match=1"
+text tc_s_cl_fail "TILEC_CLOSE_LOOP FAIL rc=61\n"
+text tc_s_conv_ok "TILEC_CONVERT_OMG PASS codec="
+text tc_s_ext_ok "TILEC_EXTRACT_OMG PASS bytes="
+text tc_s_nl "\n"
+
+fn tc_arg_eq alen ulong pat view uchar * to bool
+  if ne alen len pat
+    ret false
+  end
+  for i ulong alen bound 512
+    if ne get tc_arg i get pat i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn tc_set_default_chips to void
+  n = len tc_def_chips
+  for i ulong n bound 512
+    put tc_chips_path i get tc_def_chips i
+  end
+  put tc_chips_len 0 n
+end
+
+fn tc_parse_opts startIdx ulong argc ulong to bool
+  tc_set_default_chips
+  put tc_chip_len 0 0
+  put tc_op_len 0 0
+  put tc_cert_len 0 0
+  put tc_out_len 0 0
+  put tc_hxp_len 0 0
+  put tc_memo_len 0 0
+  put tc_file_len 0 0
+  put tc_mut_flag 0 0
+  put tc_hex_flag 0 0
+  put tc_codec_len 0 0
+  i = startIdx
+  while lt i argc bound 32
+    al = argread i tc_arg 0 511
+    if le al 0
+      ret false
+    end
+    ul = ulong al
+    if tc_arg_eq ul tc_fl_chips
+      i = add i 1
+      if ge i argc
+        ret false
+      end
+      vl = argread i tc_chips_path 0 511
+      if le vl 0
+        ret false
+      end
+      put tc_chips_len 0 ulong vl
+    else
+      if tc_arg_eq ul tc_fl_chip
+        i = add i 1
+        if ge i argc
+          ret false
+        end
+        vl = argread i tc_chip_name 0 63
+        if le vl 0
+          ret false
+        end
+        put tc_chip_len 0 ulong vl
+      else
+        if tc_arg_eq ul tc_fl_op
+          i = add i 1
+          if ge i argc
+            ret false
+          end
+          vl = argread i tc_op_name 0 63
+          if le vl 0
+            ret false
+          end
+          put tc_op_len 0 ulong vl
+        else
+          if tc_arg_eq ul tc_fl_cert
+            i = add i 1
+            if ge i argc
+              ret false
+            end
+            vl = argread i tc_cert_path 0 511
+            if le vl 0
+              ret false
+            end
+            put tc_cert_len 0 ulong vl
+          else
+            if tc_arg_eq ul tc_fl_out
+              i = add i 1
+              if ge i argc
+                ret false
+              end
+              vl = argread i tc_out_path 0 511
+              if le vl 0
+                ret false
+              end
+              put tc_out_len 0 ulong vl
+            else
+              if tc_arg_eq ul tc_fl_mut
+                put tc_mut_flag 0 1
+              else
+                if tc_arg_eq ul tc_fl_mutst
+                  put tc_mut_flag 0 2
+                else
+                  if tc_arg_eq ul tc_fl_hxp
+                    i = add i 1
+                    if ge i argc
+                      ret false
+                    end
+                    vl = argread i tc_hxp_path 0 511
+                    if le vl 0
+                      ret false
+                    end
+                    put tc_hxp_len 0 ulong vl
+                  else
+                    if tc_arg_eq ul tc_fl_memo
+                      i = add i 1
+                      if ge i argc
+                        ret false
+                      end
+                      vl = argread i tc_memo_path 0 511
+                      if le vl 0
+                        ret false
+                      end
+                      put tc_memo_len 0 ulong vl
+                    else
+                      if tc_arg_eq ul tc_fl_file
+                        i = add i 1
+                        if ge i argc
+                          ret false
+                        end
+                        vl = argread i tc_file_path 0 511
+                        if le vl 0
+                          ret false
+                        end
+                        put tc_file_len 0 ulong vl
+                      else
+                        if tc_arg_eq ul tc_fl_hex
+                          put tc_hex_flag 0 1
+                        else
+                          if tc_arg_eq ul tc_fl_codec
+                            i = add i 1
+                            if ge i argc
+                              ret false
+                            end
+                            vl = argread i tc_codec_name 0 63
+                            if le vl 0
+                              ret false
+                            end
+                            put tc_codec_len 0 ulong vl
+                          else
+                            ret false
+                          end
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    i = add i 1
+  end
+  ret true
+end
+
+fn tc_print_check_result cid ulong opId ulong rc ulong to void
+  if eq rc TB_OK
+    ctWriteAll 1 tc_s_ok
+  else
+    ctWriteAll 1 tc_s_ref
+  end
+  if lt cid ctCount
+    ctWriteId 1 cid
+  else
+    k = write 1 tc_chip_name 0 get tc_chip_len 0
+  end
+  ctWriteAll 1 tc_s_op
+  tiWriteOpName 1 opId
+  ctWriteAll 1 tc_s_peak
+  ctWriteU64 1 get tb_last_peak 0
+  ctWriteAll 1 tc_s_avail
+  ctWriteU64 1 get tb_last_avail 0
+  ctWriteAll 1 tc_s_spill
+  ctWriteU64 1 get tb_last_spill 0
+  ctWriteAll 1 tc_s_smem
+  ctWriteU64 1 get ti_req_smem 0
+  ctWriteAll 1 tc_s_l2
+  ctWriteU64 1 get ti_req_l2_kb 0
+  ctWriteAll 1 tc_s_cryst
+  ctWriteU64 1 get ti_cryst_bytes 0
+  ctWriteAll 1 tc_s_icap
+  ctWriteU64 1 get tb_last_icap 0
+  if eq rc TB_OK
+    ctWriteAll 1 tc_s_sem
+    tiWriteSemIdHex 1
+    ctWriteAll 1 tc_s_cert
+    tbWriteHex64 1 get tb_last_chk 0
+  else
+    ctWriteAll 1 tc_s_rc
+    ctWriteU64 1 rc
+    ctWriteAll 1 tc_s_rsn
+    tbWriteReason 1 get tb_last_rsn 0
+  end
+  ctWriteAll 1 tc_s_nl
+end
+
+fn tc_cmd_do_check argc ulong to int
+  if not tc_parse_opts 2 argc
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if or eq get tc_chip_len 0 0 eq get tc_op_len 0 0
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if ne ccLoadChipsFast tc_chips_path get tc_chips_len 0 0
+    ret int TB_ERR_TSV
+  end
+  opId = tiFindOp tc_op_name get tc_op_len 0
+  if eq opId TI_OP_NONE
+    ret 2
+  end
+  if not tiBuildRecipe opId 0
+    ret 2
+  end
+  cid = ctFindChip tc_chip_name get tc_chip_len 0
+  rc = tbVerifyBudget cid
+  tc_print_check_result cid opId rc
+  if ne rc TB_OK
+    ret int rc
+  end
+  if gt get tc_cert_len 0 0
+    wrc = tbWriteCertFile tc_cert_path get tc_cert_len 0
+    if ne wrc TB_OK
+      ret int wrc
+    end
+  end
+  ret 0
+end
+
+fn tc_out_is_stdout to bool
+  ret and eq get tc_out_len 0 1 eq get tc_out_path 0 uchar 45
+end
+
+fn tc_write_cc_payload path view uchar * plen ulong outBytes ulong execMode ulong to ulong
+  if or eq plen 0 or gt plen len path eq outBytes 0
+    ret TB_ERR_IO
+  end
+  isOut = and eq plen 1 eq get path 0 uchar 45
+  ifd = int 1
+  if not isOut
+    fd = fopen path 0 plen 577 420
+    if lt fd 0
+      ret TB_ERR_IO
+    end
+    ifd = int fd
+    if ne execMode 0
+      z0 = fchmod ifd 493
+    end
+  end
+  if not cc_write_fd_range ifd CC_OMEM_HDR outBytes
+    if not isOut
+      z = fclose ifd
+    end
+    ret TB_ERR_IO
+  end
+  if not isOut
+    z = fclose ifd
+  end
+  ret TB_OK
+end
+
+fn tc_cmd_do_emit_spv argc ulong to int
+  if not tc_parse_opts 2 argc
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if or eq get tc_chip_len 0 0 or eq get tc_op_len 0 0 eq get tc_out_len 0 0
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if ne ccLoadChipsFast tc_chips_path get tc_chips_len 0 0
+    ret int TB_ERR_TSV
+  end
+  opId = tiFindOp tc_op_name get tc_op_len 0
+  if eq opId TI_OP_NONE
+    ret 2
+  end
+  cid = ctFindChip tc_chip_name get tc_chip_len 0
+  note Old caches can contain a structurally valid but incomplete lowering.
+  if not tiPortableOp opId
+    ctWriteAll 2 tc_s_unsupported
+    ret int TB_ERR_BUDGET
+  end
+  memoFlag = ulong 0
+  if gt get tc_memo_len 0 0
+    if ccSetMemoDir tc_memo_path get tc_memo_len 0
+      if tiBuildRecipe opId 0
+        tiComputeSemanticId
+        mrc = ccMemoLookup cid 6 get tc_mut_flag 0
+        if eq mrc TB_ERR_TAMPER
+          ret int TB_ERR_TAMPER
+        end
+        if eq mrc TB_OK
+          plen = cc_get64 8
+          wrc = tc_write_cc_payload tc_out_path get tc_out_len 0 plen 0
+          if ne wrc TB_OK
+            ret int wrc
+          end
+          memoFlag = ulong 1
+          for j ulong 32 bound 32
+            put ts_sha j get cc_payload_sha j
+          end
+          put ts_st 5 plen
+          put ts_st 0 div plen 4
+          if eq ctBackend cid CT_BK_XE
+            put ts_st 4 ctSubgroup cid
+          else
+            if eq opId TI_OP_XMX_DPAS_BF16
+              put ts_st 4 ctSubgroup cid
+            else
+              put ts_st 4 0
+            end
+          end
+          put tb_last_chk 0 tb_cert_get64 88
+        end
+      end
+    end
+  end
+  if eq memoFlag 0
+    needSha = ulong 1
+    if and tc_out_is_stdout eq get tc_memo_len 0 0
+      needSha = ulong 0
+    end
+    rc = tsEmitToBufOpt cid opId get tc_mut_flag 0 needSha
+    if ne rc TB_OK
+      tc_print_check_result cid opId rc
+      ret int rc
+    end
+    wrc = tsWriteSpvFile tc_out_path get tc_out_len 0
+    if ne wrc TB_OK
+      ret int wrc
+    end
+    if gt get tc_memo_len 0 0
+      if ccSetMemoDir tc_memo_path get tc_memo_len 0
+        zst = ccMemoStore cid 6 get tc_mut_flag 0 get ts_st 5
+        memoFlag = ulong 2
+      end
+    end
+  end
+  if gt get tc_cert_len 0 0
+    crc = tbWriteCertFile tc_cert_path get tc_cert_len 0
+    if ne crc TB_OK
+      ret int crc
+    end
+  end
+  if tc_out_is_stdout
+    ret 0
+  end
+  ctWriteAll 1 tc_s_spv_ok
+  ctWriteId 1 cid
+  ctWriteAll 1 tc_s_op
+  tiWriteOpName 1 opId
+  ctWriteAll 1 tc_s_spv_sg
+  ctWriteU64 1 get ts_st 4
+  ctWriteAll 1 tc_s_spv_nw
+  ctWriteU64 1 get ts_st 0
+  ctWriteAll 1 tc_s_spv_nb
+  ctWriteU64 1 get ts_st 5
+  ctWriteAll 1 tc_s_sem
+  tiWriteSemIdHex 1
+  ctWriteAll 1 tc_s_spv_sha
+  tsWriteShaHex 1
+  ctWriteAll 1 tc_s_cert
+  tbWriteHex64 1 get tb_last_chk 0
+  if eq memoFlag 1
+    ctWriteAll 1 tc_s_memo_hit
+  else
+    if eq memoFlag 2
+      ctWriteAll 1 tc_s_memo_st
+    end
+  end
+  ctWriteAll 1 tc_s_nl
+  ret 0
+end
+
+fn tc_cmd_do_emit_xe argc ulong to int
+  if not tc_parse_opts 2 argc
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if or eq get tc_chip_len 0 0 or eq get tc_op_len 0 0 eq get tc_out_len 0 0
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if ne ccLoadChipsFast tc_chips_path get tc_chips_len 0 0
+    ret int TB_ERR_TSV
+  end
+  opId = tiFindOp tc_op_name get tc_op_len 0
+  if eq opId TI_OP_NONE
+    ret 2
+  end
+  cid = ctFindChip tc_chip_name get tc_chip_len 0
+  note Old caches can contain a structurally valid but incomplete lowering.
+  if not tiPortableOp opId
+    ctWriteAll 2 tc_s_unsupported
+    ret int TB_ERR_BUDGET
+  end
+  memoFlag = ulong 0
+  if gt get tc_memo_len 0 0
+    if ccSetMemoDir tc_memo_path get tc_memo_len 0
+      if tiBuildRecipe opId 0
+        tiComputeSemanticId
+        mrc = ccMemoLookup cid 7 get tc_mut_flag 0
+        if eq mrc TB_ERR_TAMPER
+          ret int TB_ERR_TAMPER
+        end
+        if eq mrc TB_OK
+          plen = cc_get64 8
+          wrc = tc_write_cc_payload tc_out_path get tc_out_len 0 plen 0
+          if ne wrc TB_OK
+            ret int wrc
+          end
+          memoFlag = ulong 1
+          for j ulong 32 bound 32
+            put tx_sha j get cc_payload_sha j
+          end
+          put tx_len 0 plen
+          put tx_ninst 0 div plen 16
+          put tb_last_chk 0 tb_cert_get64 88
+        end
+      end
+    end
+  end
+  if eq memoFlag 0
+    needSha = ulong 1
+    if and tc_out_is_stdout eq get tc_memo_len 0 0
+      needSha = ulong 0
+    end
+    rc = txEmitToBufOpt cid opId get tc_mut_flag 0 needSha
+    if ne rc TB_OK
+      ctWriteAll 1 tc_s_xe_fail
+      if lt cid ctCount
+        ctWriteId 1 cid
+      else
+        k = write 1 tc_chip_name 0 get tc_chip_len 0
+      end
+      ctWriteAll 1 tc_s_op
+      tiWriteOpName 1 opId
+      ctWriteAll 1 tc_s_rc
+      ctWriteU64 1 rc
+      ctWriteAll 1 tc_s_xe_err
+      txWriteAuditErr 1 get tx_audit_err 0
+      ctWriteAll 1 tc_s_nl
+      ret int rc
+    end
+    wrc = txWriteBinFile tc_out_path get tc_out_len 0
+    if ne wrc TB_OK
+      ret int wrc
+    end
+    if gt get tc_memo_len 0 0
+      if ccSetMemoDir tc_memo_path get tc_memo_len 0
+        zst = ccMemoStore cid 7 get tc_mut_flag 0 get tx_len 0
+        memoFlag = ulong 2
+      end
+    end
+  end
+  if gt get tc_cert_len 0 0
+    crc = tbWriteCertFile tc_cert_path get tc_cert_len 0
+    if ne crc TB_OK
+      ret int crc
+    end
+  end
+  if tc_out_is_stdout
+    ret 0
+  end
+  ctWriteAll 1 tc_s_xe_ok
+  ctWriteId 1 cid
+  ctWriteAll 1 tc_s_op
+  tiWriteOpName 1 opId
+  ctWriteAll 1 tc_s_xe_ni
+  ctWriteU64 1 get tx_ninst 0
+  ctWriteAll 1 tc_s_spv_nb
+  ctWriteU64 1 get tx_len 0
+  ctWriteAll 1 tc_s_xe_grf
+  ctWriteU64 1 get tx_max_grf 0
+  ctWriteAll 1 tc_s_xe_sb
+  ctWriteU64 1 get tx_sync_cnt 0
+  ctWriteAll 1 tc_s_xe_sl
+  ctWriteU64 1 get tx_sbid_cnt 0
+  ctWriteAll 1 tc_s_xe_dp
+  ctWriteU64 1 get tx_dpas_cnt 0
+  ctWriteAll 1 tc_s_sem
+  tiWriteSemIdHex 1
+  ctWriteAll 1 tc_s_xe_sha
+  txWriteShaHex 1
+  ctWriteAll 1 tc_s_cert
+  tbWriteHex64 1 get tb_last_chk 0
+  if eq memoFlag 1
+    ctWriteAll 1 tc_s_memo_hit
+  else
+    if eq memoFlag 2
+      ctWriteAll 1 tc_s_memo_st
+    end
+  end
+  ctWriteAll 1 tc_s_nl
+  ret 0
+end
+
+fn tc_cmd_do_emit_a64 argc ulong to int
+  if not tc_parse_opts 2 argc
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if or eq get tc_chip_len 0 0 or eq get tc_op_len 0 0 eq get tc_out_len 0 0
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if ne ccLoadChipsFast tc_chips_path get tc_chips_len 0 0
+    ret int TB_ERR_TSV
+  end
+  opId = tiFindOp tc_op_name get tc_op_len 0
+  if eq opId TI_OP_NONE
+    ret 2
+  end
+  cid = ctFindChip tc_chip_name get tc_chip_len 0
+  rc = taEmitToBuf cid opId get tc_mut_flag 0
+  if ne rc TB_OK
+    ctWriteAll 1 tc_s_a64_fail
+    if lt cid ctCount
+      ctWriteId 1 cid
+    else
+      k = write 1 tc_chip_name 0 get tc_chip_len 0
+    end
+    ctWriteAll 1 tc_s_op
+    tiWriteOpName 1 opId
+    ctWriteAll 1 tc_s_rc
+    ctWriteU64 1 rc
+    ctWriteAll 1 tc_s_nl
+    ret int rc
+  end
+  wrc = taWriteBinFile tc_out_path get tc_out_len 0
+  if ne wrc TB_OK
+    ret int wrc
+  end
+  if gt get tc_cert_len 0 0
+    crc = tbWriteCertFile tc_cert_path get tc_cert_len 0
+    if ne crc TB_OK
+      ret int crc
+    end
+  end
+  if tc_out_is_stdout
+    ret 0
+  end
+  ctWriteAll 1 tc_s_a64_ok
+  ctWriteId 1 cid
+  ctWriteAll 1 tc_s_op
+  tiWriteOpName 1 opId
+  ctWriteAll 1 tc_s_a64_ni
+  ctWriteU64 1 get ta_ninst 0
+  ctWriteAll 1 tc_s_a64_tbl
+  ctWriteU64 1 get ta_tbl_cnt 0
+  ctWriteAll 1 tc_s_spv_nb
+  ctWriteU64 1 get ta_bin_len 0
+  ctWriteAll 1 tc_s_sem
+  tiWriteSemIdHex 1
+  ctWriteAll 1 tc_s_a64_sha
+  taWriteShaHex 1
+  ctWriteAll 1 tc_s_cert
+  tbWriteHex64 1 get tb_last_chk 0
+  ctWriteAll 1 tc_s_nl
+  ret 0
+end
+
+fn tc_cmd_do_emit_sm121 argc ulong to int
+  if not tc_parse_opts 2 argc
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if or eq get tc_chip_len 0 0 or eq get tc_op_len 0 0 eq get tc_out_len 0 0
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if ne ccLoadChipsFast tc_chips_path get tc_chips_len 0 0
+    ret int TB_ERR_TSV
+  end
+  opId = tiFindOp tc_op_name get tc_op_len 0
+  if eq opId TI_OP_NONE
+    ret 2
+  end
+  cid = ctFindChip tc_chip_name get tc_chip_len 0
+  rc = tmEmitToBuf cid opId get tc_mut_flag 0
+  if ne rc TB_OK
+    tc_print_check_result cid opId rc
+    ret int rc
+  end
+  wrc = tmWriteSassFile tc_out_path get tc_out_len 0
+  if ne wrc TB_OK
+    ret int wrc
+  end
+  if gt get tc_hxp_len 0 0
+    hrc = tmWriteHxpFile tc_hxp_path get tc_hxp_len 0
+    if ne hrc TB_OK
+      ret int hrc
+    end
+  end
+  if gt get tc_cert_len 0 0
+    crc = tbWriteCertFile tc_cert_path get tc_cert_len 0
+    if ne crc TB_OK
+      ret int crc
+    end
+  end
+  if tc_out_is_stdout
+    ret 0
+  end
+  ctWriteAll 1 tc_s_sm_ok
+  ctWriteId 1 cid
+  ctWriteAll 1 tc_s_op
+  tiWriteOpName 1 opId
+  ctWriteAll 1 tc_s_sm_ni
+  ctWriteU64 1 get tm_ninst 0
+  ctWriteAll 1 tc_s_spv_nb
+  ctWriteU64 1 get tm_nbytes 0
+  ctWriteAll 1 tc_s_sm_reg
+  ctWriteU64 1 get tm_max_reg 0
+  ctWriteAll 1 tc_s_sem
+  tiWriteSemIdHex 1
+  ctWriteAll 1 tc_s_sm_sha
+  tmWriteShaHex 1
+  ctWriteAll 1 tc_s_cert
+  tbWriteHex64 1 get tb_last_chk 0
+  ctWriteAll 1 tc_s_nl
+  ret 0
+end
+
+fn tc_cmd_do_pack_omg argc ulong to int
+  if not tc_parse_opts 2 argc
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if or eq get tc_op_len 0 0 eq get tc_out_len 0 0
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  opId = tiFindOp tc_op_name get tc_op_len 0
+  if eq opId TI_OP_NONE
+    ret 2
+  end
+  if not tiBuildRecipe opId 0
+    ret 2
+  end
+  tiComputeSemanticId
+  omgsReset OMGS_KIND_TILE_KERNEL
+  z = omgsPackTileIr
+  tot = omgsFinalize
+  outBytes = tot
+  if ne get tc_hex_flag 0 0
+    omgsEncodeHex
+    outBytes = get omgs_hex_len 0
+    if ne omgsWriteHexFile tc_out_path get tc_out_len 0 0
+      ret int TB_ERR_IO
+    end
+  else
+    if ne omgsWriteFile tc_out_path get tc_out_len 0 0
+      ret int TB_ERR_IO
+    end
+  end
+  ctWriteAll 1 tc_s_pack_omg_ok
+  tiWriteOpName 1 opId
+  ctWriteAll 1 tc_s_spv_nb
+  ctWriteU64 1 outBytes
+  ctWriteAll 1 tc_s_sem
+  tiWriteSemIdHex 1
+  ctWriteAll 1 tc_s_nl
+  ret 0
+end
+
+fn tc_cmd_do_verify_omg argc ulong to int
+  if lt argc 3
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  al = argread 2 tc_arg 0 511
+  if le al 0
+    ret 2
+  end
+  rrc = omgsReadAutoFile tc_arg ulong al
+  if eq rrc OMGS_TAMPER_RC
+    ctWriteAll 2 tc_s_vomg_fail
+    ret int OMGS_TAMPER_RC
+  end
+  if ne rrc 0
+    ret int TB_ERR_IO
+  end
+  vrc = omgsVerify
+  if ne vrc 0
+    ctWriteAll 2 tc_s_vomg_fail
+    ret int vrc
+  end
+  ctWriteAll 1 tc_s_vomg_ok
+  ctWriteU64 1 get omgs_len 0
+  ctWriteAll 1 tc_s_nl
+  ret 0
+end
+
+fn tc_cmd_do_close_loop argc ulong to int
+  if lt argc 3
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  al = argread 2 tc_arg 0 511
+  if le al 0
+    ret 2
+  end
+  pbuf = new uchar 512 0
+  rbuf = new uchar 4096 0
+  for i ulong ulong al
+    put pbuf i get tc_arg i
+  end
+  put pbuf ulong al 0
+  fd = fopen pbuf 0 ulong al 0 0
+  if lt fd 0
+    ret int TB_ERR_IO
+  end
+  ifd = int fd
+  tot = ulong 0
+  while lt tot 67108864 bound 16385
+    rn = read ifd rbuf 0 4096
+    if le rn 0
+      break
+    end
+    omgs_ensure_hex_in add tot ulong rn
+    for j ulong ulong rn
+      put omgs_hex_in add tot j get rbuf j
+    end
+    tot = add tot ulong rn
+  end
+  z = fclose ifd
+  put omgs_hex_in_len 0 tot
+  crc = omgsCloseLoopCheckIn
+  if ne crc 0
+    ctWriteAll 2 tc_s_cl_fail
+    ret int OMGS_TAMPER_RC
+  end
+  ctWriteAll 1 tc_s_cl_ok
+  ctWriteU64 1 tot
+  ctWriteAll 1 tc_s_cl_eq
+  ctWriteAll 1 tc_s_sem
+  tiWriteSemIdHex 1
+  ctWriteAll 1 tc_s_nl
+  ret 0
+end
+
+fn tc_find_codec to ulong
+  cl = get tc_codec_len 0
+  if ti_str_eq tc_codec_name cl tc_cd_sp2
+    ret OMGS_CODEC_SP2
+  end
+  if ti_str_eq tc_codec_name cl tc_cd_nvfp4
+    ret OMGS_CODEC_NVFP4
+  end
+  if ti_str_eq tc_codec_name cl tc_cd_ptq1
+    ret OMGS_CODEC_PTQ1_0
+  end
+  if ti_str_eq tc_codec_name cl tc_cd_w4
+    ret OMGS_CODEC_W4
+  end
+  if ti_str_eq tc_codec_name cl tc_cd_ck03
+    ret OMGS_CODEC_OLLMCK03
+  end
+  if ti_str_eq tc_codec_name cl tc_cd_fp8
+    ret OMGS_CODEC_FP8_E4M3
+  end
+  ret OMGS_NONE
+end
+
+fn tc_cmd_do_convert_omg argc ulong to int
+  if not tc_parse_opts 2 argc
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if or eq get tc_file_len 0 0 or eq get tc_out_len 0 0 eq get tc_codec_len 0 0
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  cd = tc_find_codec
+  if eq cd OMGS_NONE
+    ret 2
+  end
+  kind = OMGS_KIND_WEIGHT_TENSOR
+  bsz = ulong 16
+  if eq cd OMGS_CODEC_SP2
+    bsz = ulong 1
+  end
+  if eq cd OMGS_CODEC_PTQ1_0
+    bsz = ulong 128
+  end
+  if eq cd OMGS_CODEC_W4
+    bsz = ulong 32
+  end
+  if eq cd OMGS_CODEC_OLLMCK03
+    kind = OMGS_KIND_MODEL_BUNDLE
+    bsz = ulong 1
+  end
+  tot = omgsPackRawFileToStrand kind cd 1 1 bsz tc_file_path get tc_file_len 0
+  if eq tot 0
+    ret int TB_ERR_IO
+  end
+  outBytes = tot
+  if ne get tc_hex_flag 0 0
+    omgsEncodeHex
+    outBytes = get omgs_hex_len 0
+    if ne omgsWriteHexFile tc_out_path get tc_out_len 0 0
+      ret int TB_ERR_IO
+    end
+  else
+    if ne omgsWriteFile tc_out_path get tc_out_len 0 0
+      ret int TB_ERR_IO
+    end
+  end
+  ctWriteAll 1 tc_s_conv_ok
+  z = write 1 tc_codec_name 0 get tc_codec_len 0
+  ctWriteAll 1 tc_s_spv_nb
+  ctWriteU64 1 outBytes
+  ctWriteAll 1 tc_s_sem
+  tiWriteSemIdHex 1
+  ctWriteAll 1 tc_s_nl
+  ret 0
+end
+
+fn tc_cmd_do_extract_omg argc ulong to int
+  if not tc_parse_opts 2 argc
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if or eq get tc_file_len 0 0 eq get tc_out_len 0 0
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  rrc = omgsReadAutoFile tc_file_path get tc_file_len 0
+  if eq rrc OMGS_TAMPER_RC
+    ctWriteAll 2 tc_s_vomg_fail
+    ret int OMGS_TAMPER_RC
+  end
+  if ne rrc 0
+    ret int TB_ERR_IO
+  end
+  erc = omgsExtractTensorToFile OMGS_NONE tc_out_path get tc_out_len 0
+  if ne erc 0
+    ctWriteAll 2 tc_s_vomg_fail
+    ret int erc
+  end
+  ctWriteAll 1 tc_s_ext_ok
+  ctWriteU64 1 sub get omgs_found_len 0 OMGS_TENSOR_HDR_LEN
+  ctWriteAll 1 tc_s_nl
+  ret 0
+end
+
+fn tc_cmd_do_emit_sm121_omg argc ulong to int
+  if not tc_parse_opts 2 argc
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if or eq get tc_chip_len 0 0 or eq get tc_file_len 0 0 eq get tc_out_len 0 0
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if ne ccLoadChipsFast tc_chips_path get tc_chips_len 0 0
+    ret int TB_ERR_TSV
+  end
+  rrc = omgsReadAutoFile tc_file_path get tc_file_len 0
+  if eq rrc OMGS_TAMPER_RC
+    ctWriteAll 2 tc_s_vomg_fail
+    ret int OMGS_TAMPER_RC
+  end
+  if ne rrc 0
+    ret int TB_ERR_IO
+  end
+  vrc = omgsVerify
+  if ne vrc 0
+    ctWriteAll 2 tc_s_vomg_fail
+    ret int vrc
+  end
+  if ne omgsLoadTileIr 0
+    ctWriteAll 2 tc_s_vomg_fail
+    ret int OMGS_TAMPER_RC
+  end
+  opId = get ti_op_id 0
+  cid = ctFindChip tc_chip_name get tc_chip_len 0
+  rc = tmEmitToBuf cid opId get tc_mut_flag 0
+  if ne rc TB_OK
+    tc_print_check_result cid opId rc
+    ret int rc
+  end
+  if ne get tc_hex_flag 0 0
+    snb = get tm_nbytes 0
+    omgs_ensure_buf snb
+    for si ulong snb
+      put omgs_buf si get tm_code si
+    end
+    put omgs_len 0 snb
+    omgsEncodeHex
+    if ne omgsWriteHexFile tc_out_path get tc_out_len 0 0
+      ret int TB_ERR_IO
+    end
+    if gt get tc_hxp_len 0 0
+      hnb = get tm_hxp_len 0
+      omgs_ensure_buf hnb
+      for hi ulong hnb
+        put omgs_buf hi get tm_hxp hi
+      end
+      put omgs_len 0 hnb
+      omgsEncodeHex
+      if ne omgsWriteHexFile tc_hxp_path get tc_hxp_len 0 0
+        ret int TB_ERR_IO
+      end
+    end
+  else
+    wrc = tmWriteSassFile tc_out_path get tc_out_len 0
+    if ne wrc TB_OK
+      ret int wrc
+    end
+    if gt get tc_hxp_len 0 0
+      hrc = tmWriteHxpFile tc_hxp_path get tc_hxp_len 0
+      if ne hrc TB_OK
+        ret int hrc
+      end
+    end
+  end
+  if tc_out_is_stdout
+    ret 0
+  end
+  ctWriteAll 1 tc_s_sm_ok
+  ctWriteId 1 cid
+  ctWriteAll 1 tc_s_op
+  tiWriteOpName 1 opId
+  ctWriteAll 1 tc_s_sm_ni
+  ctWriteU64 1 get tm_ninst 0
+  ctWriteAll 1 tc_s_spv_nb
+  ctWriteU64 1 get tm_nbytes 0
+  ctWriteAll 1 tc_s_sm_reg
+  ctWriteU64 1 get tm_max_reg 0
+  ctWriteAll 1 tc_s_sem
+  tiWriteSemIdHex 1
+  ctWriteAll 1 tc_s_sm_sha
+  tmWriteShaHex 1
+  ctWriteAll 1 tc_s_nl
+  ret 0
+end
+
+fn tc_print_sm90_ok cid ulong opId ulong to void
+  ctWriteAll 1 tc_s_sm90_ok
+  ctWriteId 1 cid
+  ctWriteAll 1 tc_s_op
+  tiWriteOpName 1 opId
+  ctWriteAll 1 tc_s_sm_ni
+  ctWriteU64 1 get ts90_ninst 0
+  ctWriteAll 1 tc_s_spv_nb
+  ctWriteU64 1 get ts90_nbytes 0
+  ctWriteAll 1 tc_s_sm_reg
+  ctWriteU64 1 get ts90_regs 0
+  ctWriteAll 1 tc_s_smem
+  ctWriteU64 1 get ts90_smem 0
+  ctWriteAll 1 tc_s_sm90_bk
+  ctWriteU64 1 get ts90_blk 0
+  ctWriteAll 1 tc_s_sm90_ld
+  ctWriteU64 1 get ts90_ldg_cnt 0
+  ctWriteAll 1 tc_s_sem
+  tiWriteSemIdHex 1
+  ctWriteAll 1 tc_s_sm_sha
+  ts90WriteShaHex 1
+  ctWriteAll 1 tc_s_cert
+  tbWriteHex64 1 get tb_last_chk 0
+  ctWriteAll 1 tc_s_nl
+end
+
+fn tc_cmd_do_emit_sm90 argc ulong to int
+  if not tc_parse_opts 2 argc
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if or eq get tc_chip_len 0 0 or eq get tc_op_len 0 0 eq get tc_out_len 0 0
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if ne ccLoadChipsFast tc_chips_path get tc_chips_len 0 0
+    ret int TB_ERR_TSV
+  end
+  opId = tiFindOp tc_op_name get tc_op_len 0
+  if eq opId TI_OP_NONE
+    ret 2
+  end
+  cid = ctFindChip tc_chip_name get tc_chip_len 0
+  needSha = ulong 1
+  if and tc_out_is_stdout eq get tc_memo_len 0 0
+    needSha = ulong 0
+  end
+  rc = ts90EmitToBufOpt cid opId get tc_mut_flag 0 needSha
+  if ne rc TB_OK
+    tc_print_check_result cid opId rc
+    ret int rc
+  end
+  wrc = ts90WriteSassFile tc_out_path get tc_out_len 0
+  if ne wrc TB_OK
+    ret int wrc
+  end
+  if gt get tc_cert_len 0 0
+    crc = tbWriteCertFile tc_cert_path get tc_cert_len 0
+    if ne crc TB_OK
+      ret int crc
+    end
+  end
+  if tc_out_is_stdout
+    ret 0
+  end
+  tc_print_sm90_ok cid opId
+  ret 0
+end
+
+fn tc_vxe_read_bin path view uchar * plen ulong to bool
+  put xv_bin_len 0 0
+  if or eq plen 0 gt plen len path
+    ret false
+  end
+  fd = fopen path 0 plen 0 0
+  if lt fd 0
+    ret false
+  end
+  ifd = int fd
+  done = false
+  while not done bound 4096
+    cur = get xv_bin_len 0
+    need = add cur 65536
+    if gt need len xv_bin_buf
+      nc = mul len xv_bin_buf 2
+      if lt nc 65536
+        nc = ulong 65536
+      end
+      if lt nc need
+        nc = need
+      end
+      r0 = enlarge xv_bin_buf nc
+      if lt r0 0
+        trap 11
+      end
+    end
+    r = read ifd xv_bin_buf cur 65536
+    if lt r 0
+      z = fclose ifd
+      ret false
+    end
+    if eq r 0
+      done = true
+    else
+      put xv_bin_len 0 add cur ulong r
+    end
+  end
+  z = fclose ifd
+  ret gt get xv_bin_len 0 0
+end
+
+fn tc_vxe_copy_def p view uchar * dst edit uchar * to ulong
+  n = len p
+  for i ulong n bound 512
+    put dst i get p i
+  end
+  ret n
+end
+
+fn tc_cmd_do_vxe argc ulong to int
+  tc_set_default_chips
+  fileB = new uchar 512 0
+  omevB = new uchar 512 0
+  evpB = new uchar 512 0
+  rootB = new uchar 128 0
+  fL = ulong 0
+  oL = tc_vxe_copy_def tc_def_omev omevB
+  eL = tc_vxe_copy_def tc_def_evp evpB
+  rL = tc_vxe_copy_def tc_def_xroot rootB
+  cL = len tc_id_xe2
+  for ci ulong cL bound 64
+    put tc_chip_name ci get tc_id_xe2 ci
+  end
+  put tc_chip_len 0 cL
+  put tc_out_len 0 0
+  i = ulong 2
+  while lt i argc bound 32
+    al = argread i tc_arg 0 511
+    if le al 0
+      ret 2
+    end
+    ul = ulong al
+    i = add i 1
+    if ge i argc
+      ret 2
+    end
+    if tc_arg_eq ul tc_fl_chips
+      vl = argread i tc_chips_path 0 511
+      put tc_chips_len 0 ulong vl
+    else
+      if tc_arg_eq ul tc_fl_chip
+        vl = argread i tc_chip_name 0 63
+        put tc_chip_len 0 ulong vl
+      else
+        if tc_arg_eq ul tc_fl_file
+          fL = ulong argread i fileB 0 511
+        else
+          if tc_arg_eq ul tc_fl_omev
+            oL = ulong argread i omevB 0 511
+          else
+            if tc_arg_eq ul tc_fl_evp
+              eL = ulong argread i evpB 0 511
+            else
+              if tc_arg_eq ul tc_fl_root
+                rL = ulong argread i rootB 0 127
+              else
+                if tc_arg_eq ul tc_fl_xevb
+                  vl = argread i tc_out_path 0 511
+                  put tc_out_len 0 ulong vl
+                else
+                  ret 2
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    i = add i 1
+  end
+  if eq fL 0
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if ne ccLoadChipsFast tc_chips_path get tc_chips_len 0 0
+    ret int TB_ERR_TSV
+  end
+  cid = ctFindChip tc_chip_name get tc_chip_len 0
+  if ne xvDiscrimArch cid XV_CLASS_CLEAN
+    ret 77
+  end
+  if not tc_vxe_read_bin fileB fL
+    ret int TB_ERR_IO
+  end
+  rc = xvAuditBinBuf get xv_gen 0 get xv_max_grf 0
+  if eq rc XV_CLASS_CLEAN
+    ctWriteAll 1 tc_s_vxe_ok
+  else
+    ctWriteAll 1 tc_s_vxe_fail
+  end
+  ctWriteId 1 cid
+  ctWriteAll 1 tc_s_xe_ni
+  ctWriteU64 1 get xv_ninst 0
+  ctWriteAll 1 tc_s_xe_dp
+  ctWriteU64 1 get xv_dpas_cnt 0
+  ctWriteAll 1 tc_s_vxe_bc
+  ctWriteU64 1 get xv_bank_conflicts 0
+  if ne rc XV_CLASS_CLEAN
+    ctWriteAll 1 tc_s_rc
+    ctWriteU64 1 rc
+    ctWriteAll 1 tc_s_vxe_err
+    ctWriteU64 1 get xv_err_inst 0
+  end
+  ctWriteAll 1 tc_s_nl
+  if gt get tc_out_len 0 0
+    archId = or shl ctIsa cid 16 or shl ctSubgroup cid 8 get xv_gen 0
+    src = xvBindSeal omevB oL evpB eL archId
+    if ne src 0
+      ret int src
+    end
+    orc = xvBindCheckOmev omevB oL rootB rL
+    if ne orc 0
+      ret int orc
+    end
+    if not xvBindWriteFile tc_out_path get tc_out_len 0
+      ret int TB_ERR_IO
+    end
+  end
+  ret int rc
+end
+
+fn tc_cmd_do_vcert argc ulong to int
+  if lt argc 3
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  pl = argread 2 tc_cert_path 0 511
+  if le pl 0
+    ret int TB_ERR_IO
+  end
+  rc = tbVerifyCertFile tc_cert_path ulong pl
+  if ne rc TB_OK
+    ctWriteAll 1 tc_s_vc_fail
+    ret int rc
+  end
+  ctWriteAll 1 tc_s_vc_ok
+  tiWriteOpName 1 get tb_p_op 0
+  ctWriteAll 1 tc_s_peak
+  ctWriteU64 1 get tb_p_peak 0
+  ctWriteAll 1 tc_s_avail
+  ctWriteU64 1 get tb_p_avail 0
+  ctWriteAll 1 tc_s_smem
+  ctWriteU64 1 get tb_p_smem 0
+  ctWriteAll 1 tc_s_l2
+  ctWriteU64 1 get tb_p_l2 0
+  ctWriteAll 1 tc_s_cryst
+  ctWriteU64 1 get tb_p_cryst 0
+  ctWriteAll 1 tc_s_ctag
+  tbWriteHex64 1 get tb_p_ctag 0
+  ctWriteAll 1 tc_s_nl
+  ret 0
+end
+
+fn tc_cmd_do_bake argc ulong to int
+  if not tc_parse_opts 2 argc
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if eq get tc_out_len 0 0
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  rc = ccBakeChips tc_chips_path get tc_chips_len 0 tc_out_path get tc_out_len 0
+  if ne rc 0
+    ret int TB_ERR_TSV
+  end
+  ret 0
+end
+
+fn tc_cmd_do_matrix argc ulong to int
+  if not tc_parse_opts 2 argc
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if ne ccLoadChipsFast tc_chips_path get tc_chips_len 0 0
+    ret int TB_ERR_TSV
+  end
+  opId = ulong TI_OP_MXFP4_MOE_GEMM
+  if gt get tc_op_len 0 0
+    opId = tiFindOp tc_op_name get tc_op_len 0
+    if eq opId TI_OP_NONE
+      ret 2
+    end
+  end
+  ctWriteAll 1 tc_s_mh
+  ctWriteU64 1 ctCount
+  ctWriteAll 1 tc_s_op
+  tiWriteOpName 1 opId
+  ctWriteAll 1 tc_s_nl
+  cnt = ctCount
+  for cid ulong cnt bound 64
+    z = tiBuildRecipe opId 0
+    rc = tbVerifyBudget cid
+    ctWriteAll 1 tc_s_mr
+    ctWriteId 1 cid
+    ctWriteAll 1 tc_s_peak
+    ctWriteU64 1 get tb_last_peak 0
+    ctWriteAll 1 tc_s_avail
+    ctWriteU64 1 get tb_last_avail 0
+    if eq rc TB_OK
+      ctWriteAll 1 tc_s_pass
+    else
+      ctWriteAll 1 tc_s_fail
+      tbWriteReason 1 get tb_last_rsn 0
+      ctWriteAll 1 tc_s_rp
+    end
+    ctWriteAll 1 tc_s_nl
+  end
+  ret 0
+end
+
+fn tc_st_fail step ulong to int
+  ctWriteAll 1 tc_s_sf_bad
+  ctWriteU64 1 step
+  ctWriteAll 1 tc_s_nl
+  ret int step
+end
+
+fn tc_st_check_all_ops name view uchar * startOp ulong endOp ulong to int
+  cid = ctFindChip name len name
+  if ge cid ctCount
+    ret 1
+  end
+  op = startOp
+  while le op endOp bound 8
+    if not tiBuildRecipe op 0
+      ret 2
+    end
+    if ne tbVerifyBudget cid TB_OK
+      ret 3
+    end
+    put tc_pass_cnt 0 add get tc_pass_cnt 0 1
+    op = add op 1
+  end
+  ret 0
+end
+
+fn tc_st_check_portable name view uchar * to int
+  cid = ctFindChip name len name
+  if ge cid ctCount
+    ret 1
+  end
+  for op ulong 7 bound 7
+    id = add op 1
+    if ne id TI_OP_XMX_DPAS_BF16
+      if not tiBuildRecipe id 0
+        ret 2
+      end
+      if ne tbVerifyBudget cid TB_OK
+        ret 3
+      end
+      put tc_pass_cnt 0 add get tc_pass_cnt 0 1
+    end
+  end
+  ret 0
+end
+
+fn tc_st_semantic_invariance opId ulong to bool
+  if not tiBuildRecipe opId 0
+    ret false
+  end
+  tiComputeSemanticId
+  for i ulong 32 bound 32
+    put tc_sem_save i get ti_sem_id i
+  end
+  if not tiBuildRecipe opId 1
+    ret false
+  end
+  tiComputeSemanticId
+  if not tiSemIdEq tc_sem_save
+    ret false
+  end
+  note Negative control: mutating node 0 M-tile must change SEMANTIC_ID
+  tiNPut 0 TI_F_M add tiNGet 0 TI_F_M 1
+  tiComputeSemanticId
+  if tiSemIdEq tc_sem_save
+    ret false
+  end
+  ret true
+end
+
+fn tc_st_tamper_byte pos ulong to bool
+  old = get tb_cert pos
+  put tb_cert pos xor old uchar 1
+  rc = tbVerifyCertBuf TB_CERT_LEN
+  put tb_cert pos old
+  ret eq rc TB_ERR_TAMPER
+end
+
+fn tc_st_cert_controls to int
+  cid = ctFindChip tc_id_xe2 len tc_id_xe2
+  if ge cid ctCount
+    ret 1
+  end
+  z = tiBuildRecipe TI_OP_MXFP4_MOE_GEMM 0
+  if ne tbVerifyBudget cid TB_OK
+    ret 2
+  end
+  if ne tbWriteCertFile tc_tmp_cert len tc_tmp_cert TB_OK
+    ret 3
+  end
+  if ne tbVerifyCertFile tc_tmp_cert len tc_tmp_cert TB_OK
+    ret 4
+  end
+  note Exhaustive 8-point 1-bit tamper sweep across header, bounds, sem_id, chip_tag, checksum
+  if not tc_st_tamper_byte 0
+    ret 5
+  end
+  if not tc_st_tamper_byte 6
+    ret 6
+  end
+  if not tc_st_tamper_byte 7
+    ret 7
+  end
+  if not tc_st_tamper_byte 16
+    ret 8
+  end
+  if not tc_st_tamper_byte 24
+    ret 9
+  end
+  if not tc_st_tamper_byte 64
+    ret 10
+  end
+  if not tc_st_tamper_byte 80
+    ret 11
+  end
+  if not tc_st_tamper_byte 95
+    ret 12
+  end
+  note Forged re-signed cert claiming spill_slots=1 must still fail with rc=61
+  tb_cert_put64 24 1
+  tb_cert_put64 88 tb_fnv_cert 88
+  if ne tbVerifyCertBuf TB_CERT_LEN TB_ERR_TAMPER
+    ret 13
+  end
+  ret 0
+end
+
+fn tc_st_write_future_tsv to int
+  er = enlarge tc_tmp_buf 65536
+  if lt er 0
+    ret 1
+  end
+  fd = fopen tc_chips_path 0 get tc_chips_len 0 0 0
+  if lt fd 0
+    ret 1
+  end
+  ifd = int fd
+  tot = ulong 0
+  done = false
+  while not done bound 1024
+    if ge tot 64000
+      z = fclose ifd
+      ret 2
+    end
+    r = read ifd tc_tmp_buf tot sub 64000 tot
+    if lt r 0
+      z = fclose ifd
+      ret 3
+    end
+    if eq r 0
+      done = true
+    else
+      tot = add tot ulong r
+    end
+  end
+  z = fclose ifd
+  if gt tot 0
+    if ne get tc_tmp_buf sub tot 1 10
+      put tc_tmp_buf tot uchar 10
+      tot = add tot 1
+    end
+  end
+  rlen = len tc_fut_row
+  for i ulong rlen bound 512
+    put tc_tmp_buf add tot i get tc_fut_row i
+  end
+  tot = add tot rlen
+  ofd = fopen tc_tmp_fut 0 len tc_tmp_fut 577 420
+  if lt ofd 0
+    ret 4
+  end
+  iofd = int ofd
+  p = ulong 0
+  while lt p tot bound 1024
+    w = write iofd tc_tmp_buf p sub tot p
+    if le w 0
+      z = fclose iofd
+      ret 5
+    end
+    p = add p ulong w
+  end
+  z = fclose iofd
+  ret 0
+end
+
+fn tc_st_neg_budget to int
+  cidSm = ctFindChip tc_id_sm121 len tc_id_sm121
+  cidMi = ctFindChip tc_id_mi300x len tc_id_mi300x
+  cidXe1 = ctFindChip tc_id_xe1 len tc_id_xe1
+  cidX64 = ctFindChip tc_id_x64 len tc_id_x64
+
+  note Control 6: Forced GRF spill on sm121 (48 + 15 = 63 > avail 62) -> rc=72
+  z = tiBuildRecipe TI_OP_MXFP4_MOE_GEMM 0
+  put ti_extra_regs 0 15
+  if ne tbVerifyBudget cidSm TB_ERR_BUDGET
+    ret 60
+  end
+  if ne get tb_last_rsn 0 TB_RSN_SPILL_DETECTED
+    ret 61
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Control 7: Forced SMEM overflow on amd-mi300x (98304 > 65536) -> rc=72
+  z = tiBuildRecipe TI_OP_MXFP4_MOE_GEMM 0
+  put ti_req_smem 0 98304
+  if ne tbVerifyBudget cidMi TB_ERR_BUDGET
+    ret 62
+  end
+  if ne get tb_last_rsn 0 TB_RSN_CONTRACT_SMEM
+    ret 63
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Control 8: Forced GB10 L2 overflow on sm121 (24577 > 24576 KiB) -> rc=72
+  z = tiBuildRecipe TI_OP_MXFP4_MOE_GEMM 0
+  put ti_req_l2_kb 0 24577
+  if ne tbVerifyBudget cidSm TB_ERR_BUDGET
+    ret 64
+  end
+  if ne get tb_last_rsn 0 TB_RSN_L2_OVERFLOW
+    ret 65
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Control 9: SG=16 XMX refused on Alchemist SG=8 and non-XMX SM121; raw 48 regs refused on intel-x64 -> rc=72
+  z = tiBuildRecipe TI_OP_XMX_DPAS_BF16 0
+  if ne tbVerifyBudget cidXe1 TB_ERR_BUDGET
+    ret 66
+  end
+  if ne get tb_last_rsn 0 TB_RSN_CONTRACT_SUBG
+    ret 67
+  end
+  if ne tbVerifyBudget cidSm TB_ERR_BUDGET
+    ret 68
+  end
+  z = tiBuildRecipe TI_OP_MXFP4_MOE_GEMM 0
+  if ne tbVerifyBudget cidX64 TB_ERR_BUDGET
+    ret 69
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Control 10: Omega X I-cache crystallization cap overflow on sm121 (4097 > 4096 B) -> rc=72
+  z = tiBuildRecipe TI_OP_MXFP4_MOE_GEMM 0
+  put ti_cryst_bytes 0 4097
+  if ne tbVerifyBudget cidSm TB_ERR_BUDGET
+    ret 70
+  end
+  if ne get tb_last_rsn 0 TB_RSN_ICACHE_CAP
+    ret 71
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Control 11: OM-3 ObserverMask violation (rc=76) & Domain overflow (rc=75)
+  z = tiBuildRecipe TI_OP_MXFP4_MOE_GEMM 0
+  put ti_obs_mask 0 177
+  if ne tbVerifyBudget cidSm TB_ERR_OBSERVER
+    ret 72
+  end
+  z = tiBuildRecipe TI_OP_MXFP4_MOE_GEMM 0
+  put ti_dom_units 0 2
+  if ne tbVerifyBudget cidSm TB_ERR_OVERFLOW
+    ret 73
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+  ret 0
+end
+
+fn tc_st_sm90_controls to int
+  cidH2 = ctFindChip tc_id_h200 len tc_id_h200
+  cidSm = ctFindChip tc_id_sm121 len tc_id_sm121
+  if ge cidH2 ctCount
+    ret 200
+  end
+  for k ulong 7 bound 7
+    op = add TI_OP_FP8_GEMV_K5120 k
+    if ne ts90EmitToBuf cidH2 op 0 TB_OK
+      ret int add 201 k
+    end
+    put tc_pass_cnt 0 add get tc_pass_cnt 0 1
+  end
+  if or ne get ts90_nbytes 0 2688 or ne get ts90_regs 0 40 or ne get ts90_smem 0 0 ne get ts90_blk 0 32
+    ret 208
+  end
+  if ne ts90EmitToBuf cidH2 TI_OP_FP8_GEMV_K5120 1 TB_ERR_BUDGET
+    ret 209
+  end
+  if ne get ts90_audit_rc 0 TS90_AUD_SPILL
+    ret 210
+  end
+  if ne ts90EmitToBuf cidH2 TI_OP_FP8_GEMV_K5120 2 TB_ERR_BUDGET
+    ret 211
+  end
+  if ne get ts90_audit_rc 0 TS90_AUD_ZEROCTL
+    ret 212
+  end
+  if ne ts90EmitToBuf cidH2 TI_OP_FP8_GEMV_K5120 3 TB_ERR_BUDGET
+    ret 213
+  end
+  if ne get ts90_audit_rc 0 TS90_AUD_SMEM
+    ret 214
+  end
+  if ne ts90EmitToBuf cidSm TI_OP_FP8_GEMV_K5120 0 TB_ERR_BUDGET
+    ret 215
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+  ret 0
+end
+
+fn tc_cmd_do_selftest argc ulong to int
+  if not tc_parse_opts 2 argc
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  if ne ccLoadChipsFast tc_chips_path get tc_chips_len 0 0
+    ret tc_st_fail 1
+  end
+  put tc_pass_cnt 0 0
+  put tc_ctrl_cnt 0 0
+
+  note Control 1: All 8 ops on all 4 SG=16 Intel XMX targets (32/32 PASS)
+  if ne tc_st_check_all_ops tc_id_xe2 1 8 0
+    ret tc_st_fail 10
+  end
+  if ne tc_st_check_all_ops tc_id_b60 1 8 0
+    ret tc_st_fail 11
+  end
+  if ne tc_st_check_all_ops tc_id_xe3 1 8 0
+    ret tc_st_fail 12
+  end
+  if ne tc_st_check_all_ops tc_id_cri 1 8 0
+    ret tc_st_fail 13
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Control 2: All 6 portable ops on sm121, amd-mi300x, and intel-xe-alchemist (18/18 PASS)
+  if ne tc_st_check_portable tc_id_sm121 0
+    ret tc_st_fail 14
+  end
+  if ne tc_st_check_portable tc_id_mi300x 0
+    ret tc_st_fail 15
+  end
+  if ne tc_st_check_portable tc_id_xe1 0
+    ret tc_st_fail 16
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Control 3: Order-independent Omega X SEMANTIC_ID invariance on mxfp4_moe_gemm & sdpa_tile
+  if not tc_st_semantic_invariance TI_OP_MXFP4_MOE_GEMM
+    ret tc_st_fail 20
+  end
+  if not tc_st_semantic_invariance TI_OP_SDPA_TILE
+    ret tc_st_fail 21
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Controls 4 & 5: 96-byte OM3C01 cert round-trip + 8-point 1-bit tamper kill + forged-spill kill
+  crc = tc_st_cert_controls
+  if ne crc 0
+    ret tc_st_fail add 30 ulong crc
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 2
+
+  note Controls 6..11: Forced spill, SMEM, GB10 L2, SG/XMX mismatch, I-cache cap, OM-3 observer/domain
+  nrc = tc_st_neg_budget
+  if ne nrc 0
+    ret tc_st_fail ulong nrc
+  end
+
+  note Control 12: Zero-recompile future-chip-2030 runtime load + over-SMEM refusal
+  if ne tc_st_write_future_tsv 0
+    ret tc_st_fail 80
+  end
+  if ne ctLoadFile tc_tmp_fut len tc_tmp_fut 0
+    ret tc_st_fail 81
+  end
+  cidFut = ctFindChip tc_id_fut len tc_id_fut
+  if ge cidFut ctCount
+    ret tc_st_fail 82
+  end
+  z = tiBuildRecipe TI_OP_MXFP4_MOE_GEMM 0
+  if ne tbVerifyBudget cidFut TB_OK
+    ret tc_st_fail 83
+  end
+  z = tiBuildRecipe TI_OP_XMX_DPAS_BF16 0
+  if ne tbVerifyBudget cidFut TB_OK
+    ret tc_st_fail 84
+  end
+  z = tiBuildRecipe TI_OP_MXFP4_MOE_GEMM 0
+  put ti_req_smem 0 300000
+  if ne tbVerifyBudget cidFut TB_ERR_BUDGET
+    ret tc_st_fail 85
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Controls 13 & 14: SPIR-V 1.2 emission for all 8 ops + Alchemist SG=8 vs Xe2 SG=16 + fail-closed pre-emit
+  if ne ccLoadChipsFast tc_chips_path get tc_chips_len 0 0
+    ret tc_st_fail 86
+  end
+  cidXe2 = ctFindChip tc_id_xe2 len tc_id_xe2
+  cidXe1 = ctFindChip tc_id_xe1 len tc_id_xe1
+  cidX64 = ctFindChip tc_id_x64 len tc_id_x64
+  for k ulong 8 bound 8
+    op = add k 1
+    if ne tsEmitToBuf cidXe2 op 0 TB_OK
+      ret tc_st_fail add 90 k
+    end
+    if or ne tsGwGet 0 0x07230203 ne get ts_st 4 16
+      ret tc_st_fail add 100 k
+    end
+  end
+  if ne tsEmitToBuf cidXe1 TI_OP_MXFP4_MOE_GEMM 0 TB_OK
+    ret tc_st_fail 108
+  end
+  if or ne tsGwGet 0 0x07230203 ne get ts_st 4 8
+    ret tc_st_fail 109
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  if ne tsEmitToBuf cidXe1 TI_OP_XMX_DPAS_BF16 0 TB_ERR_BUDGET
+    ret tc_st_fail 110
+  end
+  if ne tsEmitToBuf cidX64 TI_OP_MXFP4_MOE_GEMM 0 TB_ERR_BUDGET
+    ret tc_st_fail 111
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Controls 15 & 16: Native Xe2/Xe3/Xe3P 128-bit EU ISA emission + SWSB zero-hazard audit + negative controls
+  cidCri = ctFindChip tc_id_cri len tc_id_cri
+  cidSm = ctFindChip tc_id_sm121 len tc_id_sm121
+  for k ulong 8 bound 8
+    op = add k 1
+    if ne txEmitToBuf cidXe2 op 0 TB_OK
+      ret tc_st_fail add 120 k
+    end
+    if eq get tx_ninst 0 0
+      ret tc_st_fail add 130 k
+    end
+  end
+  if ne txEmitToBuf cidCri TI_OP_MXFP4_MOE_GEMM 0 TB_OK
+    ret tc_st_fail 138
+  end
+  if ne txEmitToBuf cidCri TI_OP_XMX_DPAS_BF16 0 TB_OK
+    ret tc_st_fail 139
+  end
+  if ne get tx_dpas_cnt 0 1
+    ret tc_st_fail 140
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Control 16: Zero-SWSB mutant killed + Alchemist SG=8 & SM121 refused on Xe2/Xe3 emitter
+  if ne txEmitToBuf cidXe2 TI_OP_MXFP4_MOE_GEMM 1 TB_ERR_BUDGET
+    ret tc_st_fail 141
+  end
+  if ne get tx_audit_err 0 TX_ERR_SWSB
+    ret tc_st_fail 142
+  end
+  if ne txEmitToBuf cidXe1 TI_OP_MXFP4_MOE_GEMM 0 TB_ERR_BUDGET
+    ret tc_st_fail 143
+  end
+  if ne txEmitToBuf cidSm TI_OP_MXFP4_MOE_GEMM 0 TB_ERR_BUDGET
+    ret tc_st_fail 144
+  end
+  if ne txEmitToBuf cidXe2 TI_OP_XMX_DPAS_BF16 0 TB_OK
+    ret tc_st_fail 145
+  end
+  if ne xvBindSeal tc_def_omev len tc_def_omev tc_def_evp len tc_def_evp 1 0
+    ret tc_st_fail 146
+  end
+  if ne xvBindCheckOmev tc_def_omev len tc_def_omev tc_def_xroot len tc_def_xroot 0
+    ret tc_st_fail 147
+  end
+  if ne xvBindVerifyBuf 0
+    ret tc_st_fail 148
+  end
+  put xv_bind_buf 24 xor get xv_bind_buf 24 uchar 1
+  if ne xvBindVerifyBuf XV_ERR_TAMPER
+    ret tc_st_fail 149
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Controls 17 & 18: SM121 Blackwell SASS emission (including Op 8 rmsnorm_mxfp4_moe) + non-SM121 refusal
+  if ne tmEmitToBuf cidSm TI_OP_MXFP4_MOE_GEMM 0 TB_OK
+    ret tc_st_fail 150
+  end
+  if or eq get tm_nbytes 0 0 ge get tm_max_reg 0 62
+    ret tc_st_fail 151
+  end
+  if ne tmEmitToBuf cidSm TI_OP_MXFP4_GEMV 0 TB_OK
+    ret tc_st_fail 152
+  end
+  if ne tmEmitToBuf cidSm TI_OP_ROPE_F32 0 TB_OK
+    ret tc_st_fail 153
+  end
+  if ne tmEmitToBuf cidSm TI_OP_RMSNORM_MOE 0 TB_OK
+    ret tc_st_fail 155
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  if ne tmEmitToBuf cidXe2 TI_OP_MXFP4_MOE_GEMM 0 TB_ERR_BUDGET
+    ret tc_st_fail 154
+  end
+  note Glimmer 1.5 SM121 ops 31..34 + stall/WAR mutants + unsupported backend refusals
+  for gk ulong 4 bound 4
+    gop = add TI_OP_GLIMMER_NVFP4_GEMV gk
+    if ne tmEmitToBuf cidSm gop 0 TB_OK
+      ret tc_st_fail add 220 gk
+    end
+    if or lt get tm_nbytes 0 512 or ge get tm_max_reg 0 62 eq get tm_hxp_len 0 0
+      ret tc_st_fail add 224 gk
+    end
+    if ne tmEmitToBuf cidSm gop 2 TB_ERR_BUDGET
+      ret tc_st_fail add 228 gk
+    end
+    if ne tmEmitToBuf cidSm gop 3 TB_ERR_BUDGET
+      ret tc_st_fail add 232 gk
+    end
+    if ne tsEmitToBuf cidXe2 gop 0 TB_ERR_BUDGET
+      ret tc_st_fail add 236 gk
+    end
+    if ne txEmitToBuf cidXe2 gop 0 TB_ERR_BUDGET
+      ret tc_st_fail add 240 gk
+    end
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Control 19: Unbounded 256-node DAG + zero 64-reg ceiling check on Xe2-B60 (256 GRF)
+  if not tiBuildStressDag 256
+    ret tc_st_fail 160
+  end
+  cidB60 = ctFindChip tc_id_b60 len tc_id_b60
+  if ne tbVerifyBudget cidB60 TB_OK
+    ret tc_st_fail 161
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Control 20: Exhaustive 4,368-state micro-tile superoptimization (16 E2M1 + 4096 MXFP4 + 256 FP8) + bias-mutant kill
+  if ne tsySuperoptVerifyAll 0 4368
+    ret tc_st_fail 170
+  end
+  if ne tsySuperoptVerifyAll 1 0
+    ret tc_st_fail 171
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Control 21: Native AArch64 NEON SIMD emission (Grace ELF64 + Apple Mach-O) + FMLA ContractionOff cheat kill
+  cidGr = ctFindChip tc_id_grace len tc_id_grace
+  cidAp = ctFindChip tc_id_apple len tc_id_apple
+  if ne taEmitToBuf cidGr TI_OP_MXFP4_MOE_GEMM 0 TB_OK
+    ret tc_st_fail 180
+  end
+  if ne taEmitToBuf cidAp TI_OP_MXFP4_MOE_GEMM 0 TB_OK
+    ret tc_st_fail 181
+  end
+  if ne taEmitToBuf cidGr TI_OP_MXFP4_MOE_GEMM 1 TB_ERR_BUDGET
+    ret tc_st_fail 182
+  end
+  if ne get ta_audit_err 0 TA_ERR_CONTRACT
+    ret tc_st_fail 183
+  end
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Never certify the former 6-instruction placeholder or 3-channel TSNC kernels.
+  if ne taEmitToBuf cidGr TI_OP_TSNC_MLP_DECODE 0 TB_ERR_BUDGET
+    ret tc_st_fail 184
+  end
+  if ne taEmitToBuf cidAp TI_OP_ROPE_F32 0 TB_ERR_BUDGET
+    ret tc_st_fail 185
+  end
+  if ne taEmitToBuf cidGr TI_OP_RMSNORM_MOE 0 TB_ERR_BUDGET
+    ret tc_st_fail 191
+  end
+  if ne taEmitToBuf cidGr TI_OP_GDN_STEP 0 TB_ERR_BUDGET
+    ret tc_st_fail 186
+  end
+  if ne tsEmitToBuf cidXe2 TI_OP_TSNC_MLP_DECODE 0 TB_ERR_BUDGET
+    ret tc_st_fail 187
+  end
+  if ne txEmitToBuf cidXe2 TI_OP_TSNC_MLP_DECODE 0 TB_ERR_BUDGET
+    ret tc_st_fail 188
+  end
+  if ne tmEmitToBuf cidSm TI_OP_TSNC_MLP_DECODE 0 TB_ERR_BUDGET
+    ret tc_st_fail 189
+  end
+  if or ne get ta_bin_len 0 0 or ne get tm_nbytes 0 0 or ne get tx_len 0 0 ne get ts_st 5 0
+    ret tc_st_fail 190
+  end
+
+  note Control 22: Realization Memo Cache (OMEM store + hit + 1-bit disk tamper fail-closed kill)
+  zmk = makedir tc_tmp_memo 0 len tc_tmp_memo 493
+  if not ccSetMemoDir tc_tmp_memo len tc_tmp_memo
+    ret tc_st_fail 190
+  end
+  if ne tsEmitToBuf cidXe2 TI_OP_MXFP4_MOE_GEMM 0 TB_OK
+    ret tc_st_fail 191
+  end
+  if ne ccMemoStore cidXe2 6 0 get ts_st 5 TB_OK
+    ret tc_st_fail 192
+  end
+  if ne ccMemoLookup cidXe2 6 0 TB_OK
+    ret tc_st_fail 193
+  end
+  totM = add CC_OMEM_HDR cc_get64 8
+  put cc_buf 180 xor get cc_buf 180 uchar 1
+  fdT = fopen cc_mpath 0 get cc_mpath_len 0 577 420
+  if lt fdT 0
+    ret tc_st_fail 194
+  end
+  if not cc_write_fd_buf int fdT totM
+    zT0 = fclose int fdT
+    ret tc_st_fail 195
+  end
+  zT1 = fclose int fdT
+  if ne ccMemoLookup cidXe2 6 0 TB_ERR_TAMPER
+    zT2 = unlink cc_mpath 0 get cc_mpath_len 0
+    ret tc_st_fail 196
+  end
+  zT3 = unlink cc_mpath 0 get cc_mpath_len 0
+  if ne ccBakeChips tc_chips_path get tc_chips_len 0 tc_tmp_omch len tc_tmp_omch 0
+    ret tc_st_fail 197
+  end
+  if ne ccLoadChipsFast tc_tmp_omch len tc_tmp_omch 0
+    zT4 = unlink tc_tmp_omch 0 len tc_tmp_omch
+    ret tc_st_fail 198
+  end
+  if ne get cc_last_hit 0 1
+    zT5 = unlink tc_tmp_omch 0 len tc_tmp_omch
+    ret tc_st_fail 199
+  end
+  zT6 = unlink tc_tmp_omch 0 len tc_tmp_omch
+  put tc_ctrl_cnt 0 add get tc_ctrl_cnt 0 1
+
+  note Control 23: Native SM90 Hopper SASS emission (7/7 Qwen3.8-27B ops + 3/3 mutant kills + non-SM90 refusal)
+  r90 = tc_st_sm90_controls
+  if ne r90 0
+    ret tc_st_fail ulong r90
+  end
+
+  ctWriteAll 1 tc_s_sf_ok
+  ctWriteU64 1 get tc_pass_cnt 0
+  ctWriteAll 1 tc_s_sf_ct
+  ctWriteU64 1 get tc_ctrl_cnt 0
+  ctWriteAll 1 tc_s_sf_c
+  ret 0
+end
+
+fn main to int
+  argc = ulong argcnt
+  if lt argc 2
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  al = argread 1 tc_arg 0 511
+  if le al 0
+    ctWriteAll 2 tc_s_usage
+    ret 2
+  end
+  ul = ulong al
+  if tc_arg_eq ul tc_cmd_check
+    ret tc_cmd_do_check argc
+  end
+  if tc_arg_eq ul tc_cmd_emit_spv
+    ret tc_cmd_do_emit_spv argc
+  end
+  if tc_arg_eq ul tc_cmd_emit_xe
+    ret tc_cmd_do_emit_xe argc
+  end
+  if tc_arg_eq ul tc_cmd_vxe
+    ret tc_cmd_do_vxe argc
+  end
+  if tc_arg_eq ul tc_cmd_emit_sm121
+    ret tc_cmd_do_emit_sm121 argc
+  end
+  if tc_arg_eq ul tc_cmd_emit_sm90
+    ret tc_cmd_do_emit_sm90 argc
+  end
+  if tc_arg_eq ul tc_cmd_emit_a64
+    ret tc_cmd_do_emit_a64 argc
+  end
+  if tc_arg_eq ul tc_cmd_vcert
+    ret tc_cmd_do_vcert argc
+  end
+  if tc_arg_eq ul tc_cmd_matrix
+    ret tc_cmd_do_matrix argc
+  end
+  if tc_arg_eq ul tc_cmd_bake
+    ret tc_cmd_do_bake argc
+  end
+  if tc_arg_eq ul tc_cmd_self
+    ret tc_cmd_do_selftest argc
+  end
+  if tc_arg_eq ul tc_cmd_pack_omg
+    ret tc_cmd_do_pack_omg argc
+  end
+  if tc_arg_eq ul tc_cmd_verify_omg
+    ret tc_cmd_do_verify_omg argc
+  end
+  if tc_arg_eq ul tc_cmd_emit_sm121_omg
+    ret tc_cmd_do_emit_sm121_omg argc
+  end
+  if tc_arg_eq ul tc_cmd_close_loop
+    ret tc_cmd_do_close_loop argc
+  end
+  if tc_arg_eq ul tc_cmd_convert_omg
+    ret tc_cmd_do_convert_omg argc
+  end
+  if tc_arg_eq ul tc_cmd_extract_omg
+    ret tc_cmd_do_extract_omg argc
+  end
+  ctWriteAll 2 tc_s_usage
+  ret 2
+end

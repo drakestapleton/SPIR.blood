@@ -4,3 +4,6 @@ License: MIT (see LICENSE).
 
 render/ and media/brand/src/ draw this page's art in Omega. They come from
 CUDA.blood by the same author, under the same license.
+
+omega/ is copied from omega-mv by sync.sh, by the same author, under the same
+license. SOURCES.sha256 lists every file.

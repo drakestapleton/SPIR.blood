@@ -18,22 +18,27 @@ SPIR-V is the kernel format that OpenCL and Vulkan drivers load. Omega writes it
 
 ## Build it
 
-On Linux x86-64, with `spirv-val` from SPIRV-Tools:
+On Linux, x86-64 or 64-bit Arm. `spirv-val` from SPIRV-Tools and a Vulkan driver are optional:
 
 ```sh
-git clone https://github.com/drakestapleton/omega-mv && cd omega-mv
-git checkout ded69d01   # Omega 2.1.7
-{ printf 'target x86linux\nom2\n'; cat $(cat gpu/tile/compiler.units) gpu/tile/tilec.om; } \
-  | seed/out/omc-x86_64 > tilec && chmod +x tilec
-./tilec emit-spv --chips seed/ng/target/chips.tsv --chip spirv-vulkan \
-  --op sdpa_tile --out sdpa.spv --cert sdpa.cert
-spirv-val --target-env opencl2.2 sdpa.spv
+git clone https://github.com/drakestapleton/SPIR.blood && cd SPIR.blood
+sh build.sh    # fetches the Omega compiler once, then builds the tools and 20 SPIR-V modules
+sh check.sh    # validates them, runs them in software and on your Vulkan GPU
+```
+
+Run one kernel on your own GPU:
+
+```sh
+python3 check/vulkan_run.py --list
+out/conform in gemm16 a.bin b.bin
+python3 check/vulkan_run.py --device 0 out/modules/gemm16.vk.spv 1048576 1048576 c.bin a.bin b.bin
+out/conform check gemm16 c.bin
 ```
 
 CUDA-style elementwise kernels compile to SPIR-V too:
 
 ```sh
-seed/out/omc-x86_64 --mode cuda --target spirv --out vecadd.spv < examples/uncol/vecadd.cu
+$(sh get-omc.sh) --mode cuda --target spirv --out vecadd.spv < omega/examples/uncol/vecadd.cu
 ```
 
 <img src="media/brand/header-scoreboard.png" alt="" width="100%">
@@ -45,9 +50,14 @@ seed/out/omc-x86_64 --mode cuda --target spirv --out vecadd.spv < examples/uncol
 | OpenCL LLM kernels, official validator | **6 of 6** pass |
 | The same six run in Omega's software executor | **6 of 6** bit exact to the reference |
 | Math kernels in OpenCL and Vulkan form, software executor | **14 of 14** bit exact |
-| Planted faults | **3 of 3** caught |
+| Math kernels on a real GPU through Vulkan (NVIDIA GB10) | **6 of 7** bit exact, `rmsnorm` within 4 units in the last place |
+| Math kernels on the Vulkan CPU driver (llvmpipe) | **7 of 7** bit exact |
+| Live OpenCL runner, against a software test driver, on Arm and x86-64 | **6 of 6** bit exact |
+| Planted faults, in software and on the GPU | all caught |
 | Tile kernels emitted as SPIR-V and validated | **3** (attention, rotary position, 4-bit matrix-vector) |
 | CUDA-style kernel compiled to SPIR-V and validated | **pass** |
+
+Vulkan lets each GPU round division and square root a little differently, and `rmsnorm` uses both. The OpenCL test driver ([check/test_driver.c](check/test_driver.c)) runs each kernel in software, so that row proves the runner and not a GPU. Its x86-64 run was under emulation.
 
 The compiler's SPIR-V also [matched 129 of 129 cases on a CPU OpenCL driver](https://github.com/drakestapleton/omega-mv/tree/main/evidence/IRSPIRV/20261026-4ad014ed3) (PoCL, 2026-10-26, earlier Omega build).
 
@@ -83,9 +93,8 @@ flowchart LR
 
 ## Up next
 
-1. First run on a physical GPU through an OpenCL driver.
-2. Update the live OpenCL runner to the 2.1.7 program layout.
-3. Build the serving endpoint on top.
+1. First run on a physical GPU through an OpenCL driver that accepts SPIR-V.
+2. Build the serving endpoint on top.
 
 <img src="media/brand/header-license.png" alt="" width="100%">
 
