@@ -37,5 +37,9 @@ if [ "$T" = "$HOSTT" ]; then
   for k in vadd vmul vsub vmax fsum16 rmsnorm gemm16; do for e in cl vk; do "$OUT/emit" $k $e > "$OUT/modules/$k.$e.spv"; done; done
   for k in fp8_gemv mxfp4_gemv rope_f32 sdpa_tile xmx_dpas_bf16 gdn_step; do "$OUT/llm_emit" $k > "$OUT/modules/$k.cl.spv"; done
   echo "wrote $(ls "$OUT/modules" | wc -l | tr -d ' ') SPIR-V modules"
+  if [ "${SPIR_RDNA3:-0}" = 1 ]; then
+    glslc -O --target-env=vulkan1.1 check/gemm16.comp -o "$OUT/modules/gemm16x4.vk.spv"
+    spirv-val --target-env vulkan1.1 "$OUT/modules/gemm16x4.vk.spv"
+  fi
 fi
 rm -f "$OUT/err"
