@@ -1,6 +1,6 @@
-<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="media/hub/head-spir-light.webp"><source media="(prefers-color-scheme: dark)" srcset="media/hub/head-spir.webp"><img src="media/hub/head-spir.webp" width="100%" alt="SPIR.blood: LLM kernels in SPIR-V, compiled by Omega. Its drop hops on a chip."></picture></p>
-
-<p align="center"><a href="https://github.com/drakestapleton/cuda.blood">CUDA</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/AMD.blood">AMD</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/Intel.blood">Intel</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/Apple.blood">Apple</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/ARM.blood">ARM</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/x86.blood">x86</a> &nbsp;·&nbsp; <b>SPIR</b> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/WebGPU.blood">WebGPU</a><br><a href="https://github.com/drakestapleton">All my projects</a></p>
+<p align="center">
+  <img src="media/brand/banner.webp" alt="SPIR.blood: an electrified blood drop with a blue Omega core. LLM kernels in SPIR-V, compiled by Omega." width="100%">
+</p>
 <p align="center">
   <img src="media/brand/badge-license.png" alt="License: MIT" height="28">
   <a href="https://github.com/drakestapleton/omega-mv"><img src="media/brand/badge-compiler.png" alt="Compiler: Omega 2.1.7" height="28"></a>
@@ -142,3 +142,7 @@ flowchart LR
 ## License and Attribution
 
 MIT License. See [LICENSE](LICENSE) and [NOTICE](NOTICE). SPIR-V, OpenCL and Vulkan are trademarks of The Khronos Group Inc. SPIR.blood is an independent project by Drake Stapleton.
+
+<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="media/hub/head-spir-light.webp"><source media="(prefers-color-scheme: dark)" srcset="media/hub/head-spir.webp"><img src="media/hub/head-spir.webp" width="100%" alt="SPIR.blood: LLM kernels in SPIR-V, compiled by Omega. Its drop hops on a chip."></picture></p>
+
+<p align="center"><a href="https://github.com/drakestapleton/cuda.blood">CUDA</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/AMD.blood">AMD</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/Intel.blood">Intel</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/Apple.blood">Apple</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/ARM.blood">ARM</a> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/x86.blood">x86</a> &nbsp;·&nbsp; <b>SPIR</b> &nbsp;·&nbsp; <a href="https://github.com/drakestapleton/WebGPU.blood">WebGPU</a><br><a href="https://github.com/drakestapleton">All my projects</a></p>
