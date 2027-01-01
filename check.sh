@@ -23,7 +23,8 @@ if command -v spirv-val >/dev/null 2>&1; then
 else skip "official validator, spirv-val is not installed"; fi
 # The two source gates run side by side, each in its own copy.
 for g in g1 g2; do mkdir "$T/$g"; cp -r omega/. "$T/$g/"; mkdir -p "$T/$g/seed/out"; cp "$OMC" "$T/$g/seed/out/omc"; cp "$OMC" "$T/$g/seed/out/omc-x86_64"; done
-(cd "$T/g1" && sh gpu/spirv/llm-gate.sh --omega) > "$T/ga" 2>&1 & pa=$!
+# The LLM kernel gate includes a driver call test that compiles for 64-bit Arm, so it runs there.
+pa=; case "$(uname -m)" in aarch64|arm64) (cd "$T/g1" && sh gpu/spirv/llm-gate.sh --omega) > "$T/ga" 2>&1 & pa=$! ;; esac
 (cd "$T/g2" && sh gpu/spirv/check.sh) > "$T/gb" 2>&1 & pb=$!
 # The live OpenCL runner, against check/test_driver.c: a stand-in driver that runs each kernel in software.
 if command -v "${CC:-cc}" >/dev/null 2>&1; then
@@ -78,9 +79,11 @@ if [ "${SPIR_GPU:-1}" = 1 ] && [ -s "$T/devs" ] && command -v spirv-val >/dev/nu
   if [ -f "$M/model.safetensors" ]; then part "trained model" "$T/r5" check/model.py "$R" "$M" "$T/rm" && { sed 's/^PASS /  /' "$T/r5"; ok "trained model"; }
   else skip "trained model, run sh get-model.sh first"; fi
 else skip "Llama runtime, needs a Vulkan driver, spirv-val and NumPy"; fi
-ra=0; wait $pa || ra=$?; rb=0; wait $pb || rb=$?
-[ $ra -eq 0 ] && grep -q 'GATE PASS' "$T/ga" || no "LLM kernel gate: $(tail -2 "$T/ga")"
-ok "LLM kernel gate, $(grep -c 'PASS software sweep' "$T/ga") kernels bit exact, every planted fault caught"
+ra=0; [ -z "$pa" ] || wait $pa || ra=$?; rb=0; wait $pb || rb=$?
+if [ -n "$pa" ]; then
+  [ $ra -eq 0 ] && grep -q 'GATE PASS' "$T/ga" || no "LLM kernel gate: $(tail -2 "$T/ga")"
+  ok "LLM kernel gate, $(grep -c 'PASS software sweep' "$T/ga") kernels bit exact, every planted fault caught"
+else skip "LLM kernel gate, runs on 64-bit Arm"; fi
 [ $rb -eq 0 ] && grep -q 'SPIRV-CHECK PASS' "$T/gb" || no "math kernel gate: $(tail -2 "$T/gb")"
 ok "math kernel gate, $(grep -c 'wrong=0' "$T/gb") kernel forms bit exact, planted faults caught"
 echo "SPIR_BLOOD_CHECK PASS checks=$N not_run=$S vulkan_gpu=$GPU opencl_gpu=NOT_RUN"

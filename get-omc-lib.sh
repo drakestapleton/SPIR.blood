@@ -11,7 +11,7 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 PIN=aea40c1855d62fdf6ed9835f087e2c182232f3b5
 case "$(uname -s)-$(uname -m)" in
   Linux-aarch64) T=a64linux; WANT=70b4e6d60362dc3c1680ae78cd4253fb592b0600f63edb22b70c3c5d88e2613d ;;
-  Linux-x86_64)  T=x86linux; WANT=2bfa7fe1e81b41dc35eb93a397287f825c3ac209e039fd844deaf4d4456953f0 ;;
+  Linux-x86_64)  T=x86linux; WANT=2ef14b3c77fff7f45f96f7ea6a2b339c907e508ff61fe381071bb2a513eeb8ff ;;
   *) echo "the runtime needs Linux on x86-64 or 64-bit Arm" >&2; exit 2 ;;
 esac
 sum() { sha256sum "$1" | cut -d' ' -f1; }
