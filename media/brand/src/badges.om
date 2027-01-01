@@ -14,7 +14,7 @@ text v3 "early"
 text l4 "spirv-val"
 text v4 "pass"
 text l5 "next"
-text v5 "first GPU run"
+text v5 "OpenCL GPU run"
 
 global widths ulong 6
 

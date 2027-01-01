@@ -7,12 +7,12 @@
   <a href="#whats-in-it"><img src="media/brand/badge-gpu.png" alt="SPIR-V: Vulkan and OpenCL" height="28"></a>
   <img src="media/brand/badge-api.png" alt="Stage: early" height="28">
   <a href="#the-checks"><img src="media/brand/badge-coldstart.png" alt="spirv-val: pass" height="28"></a>
-  <a href="#up-next"><img src="media/brand/badge-decode.png" alt="Next: first GPU run" height="28"></a>
+  <a href="#up-next"><img src="media/brand/badge-decode.png" alt="Next: OpenCL GPU run" height="28"></a>
 </p>
 
 # SPIR.blood: LLM kernels in SPIR-V, compiled by Omega
 
-SPIR-V is the kernel format that OpenCL and Vulkan drivers load. Omega writes it straight from Omega source. This is the early stage: the kernels are built and checked in software, and the first GPU run is next.
+SPIR-V is the kernel format that OpenCL and Vulkan drivers load. Omega writes it straight from Omega source. This is the early stage: the kernels are checked in software, and the math kernels also run on a real GPU through Vulkan. The first OpenCL run on a GPU is next.
 
 <img src="media/brand/header-serve.png" alt="" width="100%">
 
