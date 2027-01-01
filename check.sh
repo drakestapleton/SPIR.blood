@@ -6,7 +6,7 @@
 # Runs the Vulkan kernels on every device the Vulkan driver lists. SPIR_GPU=0 skips that part.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd); cd "$ROOT"
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT INT TERM
+T=$(mktemp -d); trap 'rc=$?; wait; rm -rf "$T"; exit $rc' EXIT; trap 'exit 130' INT TERM
 N=0; ok() { N=$((N + 1)); echo "PASS $*"; }; no() { echo "SPIR_BLOOD_CHECK FAIL $*" >&2; exit 1; }; skip() { echo "NOT_RUN $*"; }
 OMC=$(sh get-omc.sh); case "$OMC" in /*) ;; *) OMC=$ROOT/$OMC ;; esac; export OMC; B=$T/b
 sha256sum --quiet -c SOURCES.sha256 || no "omega/ differs from SOURCES.sha256"
@@ -40,18 +40,23 @@ GPU=NOT_RUN
 if [ "${SPIR_GPU:-1}" = 1 ] && command -v python3 >/dev/null 2>&1 && python3 -I check/vulkan_run.py --list > "$T/devs" 2>/dev/null && [ -s "$T/devs" ]; then
   prep() { k=$1; i="$T/$k.0 $T/$k.1"; [ $k != fsum16 ] || i=$T/$k.0; "$B/conform" in $k $i > /dev/null && "$B/conform" ref $k "$T/$k.ref" > /dev/null; }
   ps=; for k in vadd vmul vsub vmax fsum16 rmsnorm gemm16; do prep $k & ps="$ps $!"; done; for p in $ps; do wait $p || no "reference inputs"; done
+  "$B/emit" gemm16 vk mutant > "$T/m.spv"
   while IFS='	' read -r d name kind; do
+    set --
+    for k in vadd vmul vsub vmax fsum16 rmsnorm gemm16; do
+      w=1048576; o=1048576; case $k in fsum16) w=65536; o=65536 ;; rmsnorm) w=65536 ;; esac
+      set -- "$@" "$B/modules/$k.vk.spv" $w $o "$T/$k.got" "$T/$k.0"; [ $k = fsum16 ] || set -- "$@" "$T/$k.1"; set -- "$@" --
+    done
+    rc=0; python3 -I check/vulkan_run.py --device "$d" "$@" "$T/m.spv" 1048576 1048576 "$T/m.got" "$T/gemm16.0" "$T/gemm16.1" > "$T/o" 2>&1 || rc=$?
+    if [ $rc -eq 75 ]; then skip "$name ($kind): $(tail -1 "$T/o")"; continue; fi
+    [ $rc -eq 0 ] || no "$name: $(tail -1 "$T/o")"
     exact=0; near=
     for k in vadd vmul vsub vmax fsum16 rmsnorm gemm16; do
-      w=1048576; o=1048576; i="$T/$k.0 $T/$k.1"; case $k in fsum16) w=65536; o=65536; i=$T/$k.0 ;; rmsnorm) w=65536 ;; esac
-      python3 -I check/vulkan_run.py --device "$d" "$B/modules/$k.vk.spv" $w $o "$T/got" $i > "$T/o" 2>&1 || no "$k on $name: $(tail -1 "$T/o")"
-      if cmp -s "$T/got" "$T/$k.ref"; then exact=$((exact + 1)); else
-        far=$(python3 -I check/vulkan_run.py --distance "$T/got" "$T/$k.ref"); [ $k = rmsnorm ] && [ "$far" -le 8 ] || no "$k on $name is wrong, distance $far"
+      if cmp -s "$T/$k.got" "$T/$k.ref"; then exact=$((exact + 1)); else
+        far=$(python3 -I check/vulkan_run.py --distance "$T/$k.got" "$T/$k.ref"); [ $k = rmsnorm ] && [ "$far" -le 8 ] || no "$k on $name is wrong, distance $far"
         near=", $k within $far units in the last place"; fi
     done
-    "$B/emit" gemm16 vk mutant > "$T/m.spv"
-    python3 -I check/vulkan_run.py --device "$d" "$T/m.spv" 1048576 1048576 "$T/got" "$T/gemm16.0" "$T/gemm16.1" > /dev/null
-    if cmp -s "$T/got" "$T/gemm16.ref"; then no "a planted fault passed on $name"; fi
+    if cmp -s "$T/m.got" "$T/gemm16.ref"; then no "a planted fault passed on $name"; fi
     ok "$name ($kind): $exact kernels bit exact$near, planted fault caught"
     case "$kind" in *GPU) GPU=PASS ;; esac
   done < "$T/devs"
