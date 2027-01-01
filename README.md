@@ -57,6 +57,15 @@ python3 check/vulkan_run.py --device 0 out/modules/gemm16.vk.spv 1048576 1048576
 out/conform check gemm16 c.bin
 ```
 
+On the RX 7900 XT the Vulkan runner prefers coherent mapped VRAM. Set
+`SPIR_LOCAL=0` to restore first-compatible allocation. `SPIR_RDNA3=1 sh build.sh`
+also builds `out/modules/gemm16x4.vk.spv` with glslc and spirv-val. This optional
+GLSL kernel uses the same FP32 buffers but dispatches 262144 work items instead
+of 1048576 (four columns per invocation). The Omega modules are unchanged.
+Run `bash check/bench-rdna.sh` to compare against the original outputs and time
+51 warmed submissions per variant. Timings include queue wait, not transfers,
+compilation or model inference.
+
 CUDA-style elementwise kernels compile to SPIR-V too:
 
 ```sh

@@ -83,14 +83,27 @@ for wait in (0.5, 1, 2, 4, 0):
     time.sleep(wait)
 if r: print(f"device {pick} would not open, code {r}", file=sys.stderr); sys.exit(75)
 que = vp(); vk.vkGetDeviceQueue(dev, fam, 0, ref(que)); mp = Mem(); vk.vkGetPhysicalDeviceMemoryProperties(pd, ref(mp))
+radeon = '7900 XT' in describe(ds[pick])[0]
+local = os.getenv('SPIR_LOCAL', '1' if radeon else '0') == '1'
+bench = os.getenv('SPIR_BENCH') == '1'
 def run(spv, work, nout, out, *ins):
     work, nout = int(work), int(nout)
     data = [open(f, "rb").read() for f in ins] + [b"\xa5" * (4 * nout)]; bufs = []
     for d in data:
         b = u64(); bc = Buf(12, None, 0, len(d), 0x20, 0, 0, None); call("vkCreateBuffer", dev, ref(bc), None, ref(b))
         r = Req(); vk.vkGetBufferMemoryRequirements(dev, b, ref(r))
-        t = next(i for i in range(mp.nt) if r.bits >> i & 1 and mp.t[i].flags & 6 == 6)
-        m = u64(); al = Alloc(5, None, r.size, t); call("vkAllocateMemory", dev, ref(al), None, ref(m)); call("vkBindBufferMemory", dev, b, m, u64(0))
+        # Prefer coherent mapped VRAM, but a small BAR can fill up.
+        types = [i for i in range(mp.nt) if r.bits >> i & 1 and mp.t[i].flags & 6 == 6]
+        if local:
+            types.sort(key=lambda i: not (mp.t[i].flags & 1))
+        m = u64()
+        for t in types:
+            al = Alloc(5, None, r.size, t)
+            rc = vk.vkAllocateMemory(dev, ref(al), None, ref(m))
+            if not rc: break
+            if rc != -2: sys.exit(f'vkAllocateMemory: {rc}')
+        else: sys.exit('no coherent mapped memory available')
+        call("vkBindBufferMemory", dev, b, m, u64(0))
         p = vp(); call("vkMapMemory", dev, m, u64(0), u64(len(d)), 0, ref(p)); C.memmove(p, d, len(d)); bufs.append((b, p, len(d), m))
     code = open(spv, "rb").read(); cb = C.create_string_buffer(code, len(code))
     L = int.from_bytes(code[12:16], "little"); w = memoryview(code).cast("I"); i, name = 5, None
@@ -106,9 +119,16 @@ def run(spv, work, nout, out, *ins):
     st = u64(); sa = SetA(34, None, dp.value, 1, addr(sl)); call("vkAllocateDescriptorSets", dev, ref(sa), ref(st))
     infos = [BI(b.value, 0, n) for b, _, n, _ in bufs]; ws = (Wr * N)(*[Wr(35, None, st.value, i, 0, 1, 7, None, addr(infos[i]), None) for i in range(N)]); vk.vkUpdateDescriptorSets(dev, N, ws, 0, None)
     cp = u64(); cc = CPool(39, None, 0, fam); call("vkCreateCommandPool", dev, ref(cc), None, ref(cp)); cmd = vp(); ca = CAl(40, None, cp.value, 0, 1); call("vkAllocateCommandBuffers", dev, ref(ca), ref(cmd))
-    bg = Beg(42, None, 1, None); call("vkBeginCommandBuffer", cmd, ref(bg)); vk.vkCmdBindPipeline(cmd, 1, pipe); vk.vkCmdBindDescriptorSets(cmd, 1, pl, 0, 1, ref(st), 0, None); vk.vkCmdDispatch(cmd, work // 64, 1, 1)
+    bg = Beg(42, None, 0 if bench else 1, None); call("vkBeginCommandBuffer", cmd, ref(bg)); vk.vkCmdBindPipeline(cmd, 1, pipe); vk.vkCmdBindDescriptorSets(cmd, 1, pl, 0, 1, ref(st), 0, None); vk.vkCmdDispatch(cmd, work // 64, 1, 1)
     br = Bar(46, None, 0x40, 0x2000); vk.vkCmdPipelineBarrier(cmd, 0x800, 0x4000, 0, 1, ref(br), 0, None, 0, None); call("vkEndCommandBuffer", cmd)
     sb = Sub(4, None, 0, None, None, 1, addr(cmd), 0, None); call("vkQueueSubmit", que, 1, ref(sb), u64(0)); call("vkQueueWaitIdle", que)
+    if bench:
+        samples = []
+        for _ in range(51):
+            start = time.perf_counter_ns()
+            call('vkQueueSubmit', que, 1, ref(sb), u64(0)); call('vkQueueWaitIdle', que)
+            samples.append(time.perf_counter_ns() - start)
+        print(spv, 'output type', t, 'median submit+wait us', sorted(samples)[25]/1000)
     open(out, "wb").write(C.string_at(bufs[-1][1], bufs[-1][2])); print("ran", name.decode(), "on", *describe(ds[pick]))
     for b, _, _, m in bufs: vk.vkDestroyBuffer(dev, b, None); vk.vkFreeMemory(dev, m, None)
 
