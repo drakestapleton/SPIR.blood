@@ -12,18 +12,40 @@
 
 # SPIR.blood: LLM kernels in SPIR-V, compiled by Omega
 
-SPIR-V is the kernel format that OpenCL and Vulkan drivers load. Omega writes it straight from Omega source. This is the early stage: the kernels are checked in software, and the math kernels also run on a real GPU through Vulkan. The first OpenCL run on a GPU is next.
+SPIR-V is the kernel format that OpenCL and Vulkan drivers load. Omega writes it straight from Omega source. With it, a small Llama model runs on a real GPU through Vulkan and answers over HTTP. This is the early stage: one request at a time, and the first OpenCL run on a GPU is next.
 
 <img src="media/brand/header-serve.png" alt="" width="100%">
 
-## Build it
+## Run a model on your GPU
 
-On Linux, x86-64 or 64-bit Arm. `spirv-val` from SPIRV-Tools and a Vulkan driver are optional:
+On Linux, x86-64 or 64-bit Arm, with a Vulkan driver. Mesa's CPU driver works too.
 
 ```sh
 git clone https://github.com/drakestapleton/SPIR.blood && cd SPIR.blood
-sh build.sh    # fetches the Omega compiler once, then builds the tools and 20 SPIR-V modules
-sh check.sh    # validates them, runs them in software and on your Vulkan GPU
+sh build.sh                       # builds everything; fetches the Omega compiler once
+MODEL=$(sh get-model.sh)          # SmolLM2-135M-Instruct, 269 MB
+out/spir-blood $MODEL --chat "What is the capital of France?" --n 48
+```
+
+It answers `The capital of France is Paris.` To serve it over HTTP on your own machine:
+
+```sh
+out/spir-blood $MODEL --serve 8080 &
+curl -s localhost:8080/v1/chat/completions \
+  -d '{"messages": [{"role": "user", "content": "What is the capital of France?"}], "max_tokens": 48}'
+```
+
+The program is Omega from end to end. It calls `libvulkan.so.1` itself and writes its 15 SPIR-V kernels in memory at start.
+
+- **Models:** plain Llama in safetensors files, F32, F16 or BF16.
+- **Text:** the SmolLM2 tokenizer and chat format. For other Llama models, send token numbers with `--ids 1,2,3` or `"prompt": [1, 2, 3]`.
+- **Server:** `/v1/chat/completions` and `/v1/completions`. Greedy answers, no streaming yet.
+- **Options:** `--ctx N`, `--device N`, `--logits FILE`.
+
+## Check it
+
+```sh
+sh check.sh    # needs spirv-val and NumPy for the full set
 ```
 
 Run one kernel on your own GPU:
@@ -44,6 +66,22 @@ $(sh get-omc.sh) --mode cuda --target spirv --out vecadd.spv < omega/examples/un
 <img src="media/brand/header-scoreboard.png" alt="" width="100%">
 
 ## The checks
+
+The model runtime, 2027-01-01 (UTC), on an NVIDIA GB10 GPU through Vulkan:
+
+| Check | Result |
+|---|---|
+| SmolLM2-135M-Instruct, whole answers against llama.cpp | **6 of 6** word for word |
+| Its next-token scores against a separate NumPy model in float64 | within **2e-6** |
+| Its tokenizer against Hugging Face's | **216 of 216** texts |
+| Small random models (F32, F16, BF16) against a float64 Llama | **5 of 5**, same tokens |
+| LLM tile kernels | **7 of 8** bit exact, `sdpa_tile` within 1.4e-7 |
+| HTTP server, good and bad requests | **24 of 24** |
+| Planted faults | all caught |
+
+On Mesa's CPU driver the 8 tile kernels, the 7 math kernels and the 5 small models are exact to the last bit. The x86-64 build ran under emulation, tokenizer only: **216 of 216**. Speed isn't published yet, because other jobs shared the GPU.
+
+The kernels on their own:
 
 | Check, 2026-12-31 with Omega 2.1.7 | Result |
 |---|---|
@@ -94,7 +132,10 @@ flowchart LR
 ## Up next
 
 1. First run on a physical GPU through an OpenCL driver that accepts SPIR-V.
-2. Build the serving endpoint on top.
+2. Speed numbers from a quiet GPU.
+3. The model runtime on a physical x86-64 PC.
+4. Streaming, sampling and several requests at once.
+5. FP8 and 4-bit weights through the tile kernels.
 
 <img src="media/brand/header-license.png" alt="" width="100%">
 

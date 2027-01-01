@@ -1,0 +1,752 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton
+note src/kern.om: the Vulkan SPIR-V kernels of a Llama forward pass, written word by word at run time.
+note Library unit. Every name starts with kn. knMake K leaves module K in knOut[0 .. knN 0) as 32-bit words.
+note
+note Bindings, set 0: 0 weights (uint words), 1 state (floats), 2 key and value cache (floats).
+note Sixteen uint push constants p0 .. p15. gid, lid and wid are the global, local and workgroup numbers.
+note All float adds, multiplies and divides carry NoContraction and run in the order written here, so a CPU
+note program that follows the same order gets the same bits wherever the driver rounds like IEEE 754.
+note
+note  0..2  embed    state[p2 + i] = W[p0 words + p1 + i]                     i < p3        (f32, f16, bf16)
+note  3..5  matvec   state[p4 + r] = sum over c of W[p0 words + r p1 + c] state[p3 + c]   r < p2, c < p1
+note  6     rmsnorm  state[p3 + i] = state[p2 + i] * (1 / sqrt(mean square + p4)) * W[p0 words + i]   i < p1
+note  7, 8  rope     rotate heads of size p2 with cos and sin at p4: state p0 to state or cache p1, p3 heads
+note  9     keep     cache[p1 + i] = state[p0 + i]                             i < p2
+note  10    score    state[p4 + h p5 + t] = (q_h . k_t) * p6                   t < p3, q at p0, k at p1
+note  11    softmax  over t < p1 of state[p0 + h p2 + t], one workgroup per head
+note  12    value    state[p4 + h p6 + d] = sum over t of softmax * v_t
+note  13    add      state[p0 + i] += state[p1 + i]                            i < p2
+note  14    swiglu   state[p0 + i] = state[p0 + i] / (1 + exp(-state[p0 + i])) * state[p1 + i]   i < p2
+
+const KN_COUNT ulong 15
+global knW uint 65536
+global knOut uint 65536
+global knN ulong 1
+note knS: 0 declaration words, 1 body words, 2 next id, 3 decoration words, 4 constants, 5 loop depth
+global knS ulong 16
+global knCv uint 256
+global knCt uint 256
+global knCi uint 256
+global knLp uint 64
+global knFail ulong 1
+
+note section starts in knW: decorations 0, declarations 16384, body 32768
+fn knD w uint to void
+  p = get knS 3
+  put knW p w
+  put knS 3 add p 1
+end
+
+fn knT w uint to void
+  p = get knS 0
+  put knW add 16384 p w
+  put knS 0 add p 1
+end
+
+fn knB w uint to void
+  p = get knS 1
+  put knW add 32768 p w
+  put knS 1 add p 1
+end
+
+note knOp: the first word of a body instruction: opcode o, n words in all
+fn knOp o uint n uint to void
+  knB or shl n 16 o
+end
+
+fn knId to uint
+  i = get knS 2
+  put knS 2 add i 1
+  ret uint i
+end
+
+fn knT2 o uint a uint to void
+  knT or 131072 o
+  knT a
+end
+
+fn knT3 o uint a uint b uint to void
+  knT or 196608 o
+  knT a
+  knT b
+end
+
+fn knT4 o uint a uint b uint c uint to void
+  knT or 262144 o
+  knT a
+  knT b
+  knT c
+end
+
+fn knD3 a uint b uint to void
+  knD 196679
+  knD a
+  knD b
+end
+
+fn knD4 a uint b uint c uint to void
+  knD 262215
+  knD a
+  knD b
+  knD c
+end
+
+note fixed ids
+const KI_VOID uint 1
+const KI_BOOL uint 2
+const KI_U uint 3
+const KI_F uint 4
+const KI_V3 uint 5
+const KI_V2F uint 6
+const KI_FN uint 7
+const KI_PU uint 14
+const KI_PF uint 15
+const KI_PPC uint 19
+const KI_PIN uint 21
+const KI_PVU uint 22
+const KI_PVF uint 23
+const KI_PWF uint 26
+const KI_W uint 27
+const KI_S uint 28
+const KI_C uint 29
+const KI_GID uint 30
+const KI_LID uint 31
+const KI_PC uint 32
+const KI_SH uint 33
+const KI_MAIN uint 34
+const KI_GL uint 35
+const KI_WID uint 36
+const KI_I uint 37
+const KI_J uint 38
+const KI_A uint 39
+
+note knK: the id of constant v of type ty, declared once
+fn knK ty uint v uint to uint
+  n = get knS 4
+  for i ulong n bound 256
+    if and eq get knCv i v eq get knCt i ty
+      ret get knCi i
+    end
+  end
+  d = knId
+  knT4 43 ty d v
+  put knCv n v
+  put knCt n ty
+  put knCi n d
+  put knS 4 add n 1
+  ret d
+end
+
+fn knU v uint to uint
+  ret knK KI_U v
+end
+
+fn knFc bits uint to uint
+  ret knK KI_F bits
+end
+
+note knBin: d = op a b of type ty. Float add, subtract, multiply and divide are decorated NoContraction (42).
+fn knBin ty uint o uint a uint b uint to uint
+  d = knId
+  knOp o 5
+  knB ty
+  knB d
+  knB a
+  knB b
+  if and eq ty KI_F or or eq o 129 eq o 131 or eq o 133 eq o 136
+    knD3 d 42
+  end
+  ret d
+end
+
+fn knUn ty uint o uint a uint to uint
+  d = knId
+  knOp o 4
+  knB ty
+  knB d
+  knB a
+  ret d
+end
+
+fn knAdd a uint b uint to uint
+  ret knBin KI_U 128 a b
+end
+
+fn knMul a uint b uint to uint
+  ret knBin KI_U 132 a b
+end
+
+fn knFa a uint b uint to uint
+  ret knBin KI_F 129 a b
+end
+
+fn knFm a uint b uint to uint
+  ret knBin KI_F 133 a b
+end
+
+note knGl: d = GLSL.std.450 instruction o of a, type ty
+fn knGl ty uint o uint a uint to uint
+  d = knId
+  knOp 12 6
+  knB ty
+  knB d
+  knB KI_GL
+  knB o
+  knB a
+  ret d
+end
+
+fn knSel c uint a uint b uint to uint
+  d = knId
+  knOp 169 6
+  knB KI_F
+  knB d
+  knB c
+  knB a
+  knB b
+  ret d
+end
+
+fn knGet ty uint p uint to uint
+  ret knUn ty 61 p
+end
+
+fn knPut p uint v uint to void
+  knOp 62 3
+  knB p
+  knB v
+end
+
+note knAt: pointer to element i of the storage array in variable v (its struct member 0)
+fn knAt ty uint v uint i uint to uint
+  d = knId
+  z = knU 0
+  knOp 65 6
+  knB ty
+  knB d
+  knB v
+  knB z
+  knB i
+  ret d
+end
+
+fn knAt1 ty uint v uint i uint to uint
+  d = knId
+  knOp 65 5
+  knB ty
+  knB d
+  knB v
+  knB i
+  ret d
+end
+
+fn knLd v uint i uint to uint
+  ret knGet KI_F knAt KI_PF v i
+end
+
+fn knSt v uint i uint x uint to void
+  knPut knAt KI_PF v i x
+end
+
+note knP: push constant number k
+fn knP k uint to uint
+  ret knGet KI_U knAt KI_PPC KI_PC knU k
+end
+
+note knIn: component k of a built-in vector
+fn knIn v uint k uint to uint
+  ret knGet KI_U knAt1 KI_PIN v knU k
+end
+
+note knLoop: for var = start; var < lim; var += step. Ids go on a stack. Returns the value of var.
+fn knLoop var uint start uint lim uint step uint to uint
+  s = mul get knS 5 8
+  head = knId
+  test = knId
+  body = knId
+  cont = knId
+  done = knId
+  knPut var start
+  knOp 249 2
+  knB head
+  knOp 248 2
+  knB head
+  knOp 246 4
+  knB done
+  knB cont
+  knB 0
+  knOp 249 2
+  knB test
+  knOp 248 2
+  knB test
+  v = knGet KI_U var
+  c = knBin KI_BOOL 176 v lim
+  knOp 250 4
+  knB c
+  knB body
+  knB done
+  knOp 248 2
+  knB body
+  put knLp s head
+  put knLp add s 1 cont
+  put knLp add s 2 done
+  put knLp add s 3 var
+  put knLp add s 4 step
+  put knS 5 add get knS 5 1
+  ret v
+end
+
+fn knNext to void
+  put knS 5 sub get knS 5 1
+  s = mul get knS 5 8
+  cont = get knLp add s 1
+  knOp 249 2
+  knB cont
+  knOp 248 2
+  knB cont
+  var = get knLp add s 3
+  knPut var knAdd knGet KI_U var get knLp add s 4
+  knOp 249 2
+  knB get knLp s
+  knOp 248 2
+  knB get knLp add s 2
+end
+
+note knIf: run what follows, up to knEnd, when a < b
+fn knIf a uint b uint to void
+  s = mul get knS 5 8
+  yes = knId
+  done = knId
+  c = knBin KI_BOOL 176 a b
+  knOp 247 3
+  knB done
+  knB 0
+  knOp 250 4
+  knB c
+  knB yes
+  knB done
+  knOp 248 2
+  knB yes
+  put knLp add s 2 done
+  put knS 5 add get knS 5 1
+end
+
+fn knEnd to void
+  put knS 5 sub get knS 5 1
+  done = get knLp add mul get knS 5 8 2
+  knOp 249 2
+  knB done
+  knOp 248 2
+  knB done
+end
+
+note knBar: workgroup barrier that publishes the shared array
+fn knBar to void
+  two = knU 2
+  sem = knU 264
+  knOp 224 4
+  knB two
+  knB two
+  knB sem
+end
+
+note knShare: store x in this invocation's shared slot and wait; then fold all 64 slots with op (129 add, 0 max)
+fn knShare lid uint x uint op uint to uint
+  knPut knAt1 KI_PWF KI_SH lid x
+  knBar
+  r = knGet KI_F knAt1 KI_PWF KI_SH knU 0
+  for k uint 63
+    v = knGet KI_F knAt1 KI_PWF KI_SH knU add k 1
+    if eq op 129
+      r = knFa r v
+    else
+      r = knSel knBin KI_BOOL 186 r v r v
+    end
+  end
+  ret r
+end
+
+note knExp: exp(x) for x up to 88: 2^n times a degree 6 polynomial in the rest (the single precision scheme of
+note the Cephes library by S. L. Moshier), built from exact-order operations instead of the driver's exp
+fn knExp x0 uint to uint
+  lo = knFc 0xc2ae0000
+  hi = knFc 0x42b00000
+  x1 = knSel knBin KI_BOOL 184 x0 lo lo x0
+  x = knSel knBin KI_BOOL 186 x1 hi hi x1
+  n = knGl KI_F 8 knFa knFm x knFc 0x3fb8aa3b knFc 0x3f000000
+  r1 = knBin KI_F 131 x knFm n knFc 0x3f318000
+  r = knBin KI_F 131 r1 knFm n knFc 0xb95e8083
+  z = knFm r r
+  y = knFc 0x39506967
+  y = knFa knFm y r knFc 0x3ab743ce
+  y = knFa knFm y r knFc 0x3c088908
+  y = knFa knFm y r knFc 0x3d2aa9c1
+  y = knFa knFm y r knFc 0x3e2aaaaa
+  y = knFa knFm y r knFc 0x3f000000
+  y = knFa knFa knFm y z r knFc 0x3f800000
+  e = knUn KI_U 124 knUn KI_U 110 n
+  s = knUn KI_F 124 knBin KI_U 196 knAdd e knU 127 knU 23
+  ret knFm y s
+end
+
+note knWt: weight number i of a tensor at word offset w. kind 0 f32, 1 f16, 2 bf16 (two to a word, low half first)
+fn knWt kind ulong w uint i uint to uint
+  if eq kind 0
+    ret knUn KI_F 124 knGet KI_U knAt KI_PU KI_W knAdd w i
+  end
+  one = knU 1
+  word = knGet KI_U knAt KI_PU KI_W knAdd w knBin KI_U 194 i one
+  sh = knBin KI_U 196 knBin KI_U 199 i one knU 4
+  h = knBin KI_U 194 word sh
+  if eq kind 1
+    pair = knGl KI_V2F 62 h
+    d = knId
+    knOp 81 5
+    knB KI_F
+    knB d
+    knB pair
+    knB 0
+    ret d
+  end
+  ret knUn KI_F 124 knBin KI_U 196 h knU 16
+end
+
+fn knPtr id uint cls uint ty uint to void
+  knT4 32 id cls ty
+end
+
+note knHead: types, variables and the start of main. lsz: workgroup size in x
+fn knHead to void
+  put knS 0 0
+  put knS 1 0
+  put knS 2 40
+  put knS 3 0
+  put knS 4 0
+  put knS 5 0
+  knD4 KI_GID 11 28
+  knD4 KI_LID 11 27
+  knD4 KI_WID 11 26
+  knD4 8 6 4
+  knD4 9 6 4
+  knD4 16 6 4
+  for s uint 3
+    id = add uint 10 s
+    if eq s 2
+      id = uint 17
+    end
+    knD 327752
+    knD id
+    knD 0
+    knD 35
+    knD 0
+    knD3 id 2
+  end
+  for v uint 3
+    knD4 add KI_W v 34 0
+    knD4 add KI_W v 33 v
+  end
+  knT2 19 KI_VOID
+  knT2 20 KI_BOOL
+  knT4 21 KI_U 32 0
+  knT3 22 KI_F 32
+  knT4 23 KI_V3 KI_U 3
+  knT4 23 KI_V2F KI_F 2
+  knT3 33 KI_FN KI_VOID
+  knT3 29 8 KI_U
+  knT3 29 9 KI_F
+  knT3 30 10 8
+  knT3 30 11 9
+  knPtr 12 12 10
+  knPtr 13 12 11
+  knPtr KI_PU 12 KI_U
+  knPtr KI_PF 12 KI_F
+  n16 = knU 16
+  n64 = knU 64
+  knT4 28 16 KI_U n16
+  knT3 30 17 16
+  knPtr 18 9 17
+  knPtr KI_PPC 9 KI_U
+  knPtr 20 1 KI_V3
+  knPtr KI_PIN 1 KI_U
+  knPtr KI_PVU 7 KI_U
+  knPtr KI_PVF 7 KI_F
+  knT4 28 24 KI_F n64
+  knPtr 25 4 24
+  knPtr KI_PWF 4 KI_F
+  knT4 59 12 KI_W 12
+  knT4 59 13 KI_S 12
+  knT4 59 13 KI_C 12
+  knT4 59 20 KI_GID 1
+  knT4 59 20 KI_LID 1
+  knT4 59 18 KI_PC 9
+  knT4 59 25 KI_SH 4
+  knT4 59 20 KI_WID 1
+  knOp 54 5
+  knB KI_VOID
+  knB KI_MAIN
+  knB 0
+  knB KI_FN
+  knOp 248 2
+  knB knId
+  for k uint 3
+    knOp 59 4
+    if eq k 2
+      knB KI_PVF
+    else
+      knB KI_PVU
+    end
+    knB add KI_I k
+    knB 7
+  end
+end
+
+fn knO w uint to void
+  p = get knN 0
+  put knOut p w
+  put knN 0 add p 1
+end
+
+note knPack: header, capability, memory model, entry point main, sections
+fn knPack to void
+  knOp 253 1
+  knOp 56 1
+  put knN 0 0
+  knO 0x07230203
+  knO 0x00010300
+  knO 0
+  knO uint get knS 2
+  knO 0
+  knO 131089
+  knO 1
+  knO 393227
+  knO KI_GL
+  knO 0x4c534c47
+  knO 0x6474732e
+  knO 0x3035342e
+  knO 0
+  knO 196622
+  knO 0
+  knO 1
+  knO 524303
+  knO 5
+  knO KI_MAIN
+  knO 0x6e69616d
+  knO 0
+  knO KI_GID
+  knO KI_LID
+  knO KI_WID
+  knO 393232
+  knO KI_MAIN
+  knO 17
+  knO 64
+  knO 1
+  knO 1
+  for i ulong get knS 3 bound 16384
+    knO get knW i
+  end
+  for i ulong get knS 0 bound 16384
+    knO get knW add 16384 i
+  end
+  for i ulong get knS 1 bound 32768
+    knO get knW add 32768 i
+  end
+end
+
+fn knEmbed kind ulong to void
+  g = knIn KI_GID 0
+  knIf g knP 3
+  v = knWt kind knP 0 knAdd knP 1 g
+  knSt KI_S knAdd knP 2 g v
+  knEnd
+end
+
+fn knMatvec kind ulong to void
+  g = knIn KI_GID 0
+  knIf g knP 2
+  cols = knP 1
+  first = knMul g cols
+  w = knP 0
+  x = knP 3
+  knPut KI_A knFc 0
+  c = knLoop KI_I knU 0 cols knU 1
+  p = knFm knWt kind w knAdd first c knLd KI_S knAdd x c
+  knPut KI_A knFa knGet KI_F KI_A p
+  knNext
+  knSt KI_S knAdd knP 4 g knGet KI_F KI_A
+  knEnd
+end
+
+fn knRms to void
+  l = knIn KI_LID 0
+  n = knP 1
+  x = knP 2
+  knPut KI_A knFc 0
+  i = knLoop KI_I l n knU 64
+  v = knLd KI_S knAdd x i
+  knPut KI_A knFa knGet KI_F KI_A knFm v v
+  knNext
+  tot = knShare l knGet KI_F KI_A 129
+  ms = knFa knBin KI_F 136 tot knUn KI_F 112 n knUn KI_F 124 knP 4
+  s = knBin KI_F 136 knFc 0x3f800000 knGl KI_F 31 ms
+  w = knP 0
+  o = knP 3
+  j = knLoop KI_J l n knU 64
+  y = knFm knFm knLd KI_S knAdd x j s knWt 0 w j
+  knSt KI_S knAdd o j y
+  knNext
+end
+
+note knRope: pairs (d, d + half) of each head, as the Hugging Face weight layout orders them
+fn knRope dst uint to void
+  g = knIn KI_GID 0
+  hd = knP 2
+  half = knBin KI_U 194 hd knU 1
+  knIf g knMul half knP 3
+  d = knBin KI_U 137 g half
+  b = knMul knBin KI_U 134 g half hd
+  i0 = knAdd b d
+  i1 = knAdd i0 half
+  src = knP 0
+  to0 = knP 1
+  cs = knAdd knP 4 d
+  x0 = knLd KI_S knAdd src i0
+  x1 = knLd KI_S knAdd src i1
+  c = knLd KI_S cs
+  s = knLd KI_S knAdd cs half
+  knSt dst knAdd to0 i0 knBin KI_F 131 knFm x0 c knFm x1 s
+  knSt dst knAdd to0 i1 knFa knFm x1 c knFm x0 s
+  knEnd
+end
+
+fn knKeep to void
+  g = knIn KI_GID 0
+  knIf g knP 2
+  v = knLd KI_S knAdd knP 0 g
+  knSt KI_C knAdd knP 1 g v
+  knEnd
+end
+
+note knScore: p0 q, p1 keys, p2 head size, p3 positions, p4 scores, p5 context, p6 scale, p7 cache step, p8 heads per key head
+fn knScore to void
+  t = knIn KI_GID 0
+  h = knIn KI_WID 1
+  knIf t knP 3
+  hd = knP 2
+  q = knAdd knP 0 knMul h hd
+  kh = knMul knBin KI_U 134 h knP 8 hd
+  k = knAdd knAdd knP 1 knMul t knP 7 kh
+  knPut KI_A knFc 0
+  d = knLoop KI_I knU 0 hd knU 1
+  p = knFm knLd KI_S knAdd q d knLd KI_C knAdd k d
+  knPut KI_A knFa knGet KI_F KI_A p
+  knNext
+  o = knAdd knAdd knP 4 knMul h knP 5 t
+  knSt KI_S o knFm knGet KI_F KI_A knUn KI_F 124 knP 6
+  knEnd
+end
+
+fn knSoft to void
+  l = knIn KI_LID 0
+  n = knP 1
+  b = knAdd knP 0 knMul knIn KI_WID 0 knP 2
+  knPut KI_A knFc 0xff7fffff
+  i = knLoop KI_I l n knU 64
+  v = knLd KI_S knAdd b i
+  a = knGet KI_F KI_A
+  knPut KI_A knSel knBin KI_BOOL 186 a v a v
+  knNext
+  top = knShare l knGet KI_F KI_A 0
+  knBar
+  knPut KI_A knFc 0
+  j = knLoop KI_J l n knU 64
+  p = knAdd b j
+  e = knExp knBin KI_F 131 knLd KI_S p top
+  knSt KI_S p e
+  knPut KI_A knFa knGet KI_F KI_A e
+  knNext
+  tot = knShare l knGet KI_F KI_A 129
+  m = knLoop KI_I l n knU 64
+  r = knAdd b m
+  knSt KI_S r knBin KI_F 136 knLd KI_S r tot
+  knNext
+end
+
+note knValue: p0 softmax, p1 values, p2 head size, p3 positions, p4 output, p5 context, p6 head size, p7 cache step,
+note p8 heads per key head, p9 heads
+fn knValue to void
+  g = knIn KI_GID 0
+  hd = knP 2
+  knIf g knMul hd knP 9
+  h = knBin KI_U 134 g hd
+  d = knBin KI_U 137 g hd
+  s = knAdd knP 0 knMul h knP 5
+  kh = knMul knBin KI_U 134 h knP 8 hd
+  v = knAdd knAdd knP 1 kh d
+  step = knP 7
+  knPut KI_A knFc 0
+  t = knLoop KI_I knU 0 knP 3 knU 1
+  p = knFm knLd KI_S knAdd s t knLd KI_C knAdd v knMul t step
+  knPut KI_A knFa knGet KI_F KI_A p
+  knNext
+  knSt KI_S knAdd knP 4 g knGet KI_F KI_A
+  knEnd
+end
+
+fn knSum to void
+  g = knIn KI_GID 0
+  knIf g knP 2
+  a = knAdd knP 0 g
+  v = knFa knLd KI_S a knLd KI_S knAdd knP 1 g
+  knSt KI_S a v
+  knEnd
+end
+
+fn knGlu to void
+  g = knIn KI_GID 0
+  knIf g knP 2
+  a = knAdd knP 0 g
+  x = knLd KI_S a
+  e = knExp knUn KI_F 127 x
+  s = knBin KI_F 136 x knFa knFc 0x3f800000 e
+  knSt KI_S a knFm s knLd KI_S knAdd knP 1 g
+  knEnd
+end
+
+fn knMake k ulong to void
+  knHead
+  if lt k 3
+    knEmbed k
+  end
+  if and ge k 3 lt k 6
+    knMatvec sub k 3
+  end
+  if eq k 6
+    knRms
+  end
+  if eq k 7
+    knRope KI_S
+  end
+  if eq k 8
+    knRope KI_C
+  end
+  if eq k 9
+    knKeep
+  end
+  if eq k 10
+    knScore
+  end
+  if eq k 11
+    knSoft
+  end
+  if eq k 12
+    knValue
+  end
+  if eq k 13
+    knSum
+  end
+  if eq k 14
+    knGlu
+  end
+  knPack
+end

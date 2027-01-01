@@ -1,0 +1,27 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton
+note src/kerndump.om: write kernel K (0 to 14) of src/kern.om to stdout.   kerndump K > kernel.spv
+fn main to int
+  b = new uchar 8 0
+  n = argread 1 b 0 8
+  k = ulong 0
+  i = ulong 0
+  while lt long i n bound 8
+    k = add mul k 10 ulong sub get b i 48
+    i = add i 1
+  end
+  if ge k KN_COUNT
+    ret 2
+  end
+  knMake k
+  o = new uchar 262144 0
+  m = get knN 0
+  for j ulong m bound 65536
+    put uint o mul j 4 get knOut j
+  end
+  w = write 1 o 0 mul m 4
+  if ne w long mul m 4
+    ret 3
+  end
+  ret 0
+end

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Atlas at the direction of Drake Stapleton
-# Builds the SPIR-V tools, every kernel and the live OpenCL runner into out/.
+# Builds the Llama runtime, the SPIR-V tools, every kernel and the live OpenCL runner into out/.
 #   sh build.sh                     for this Linux machine
 #   TARGET=x86linux sh build.sh     for an x86-64 PC (or a64linux for 64-bit Arm)
 set -eu
@@ -21,10 +21,17 @@ opencl() { # the live OpenCL runner, linked to the system libOpenCL.so.1
   om opencl.raw "$S/icd_slot.om" omega/seed/build/common.om "$S/opencl.om" "$S/opencl_main.om"
   "$OUT/icd_link" < "$OUT/opencl.raw" > "$OUT/opencl-run"; chmod +x "$OUT/opencl-run"; rm "$OUT/opencl.raw"; echo "linked opencl-run for $T"
 }
+runtime() { # the Llama runtime and its check tools, which call the system libvulkan.so.1
+  OMC=$(OMC=$OMC sh get-omc-lib.sh); E=omega/om/gpu/engine; G=omega/gpu/tile; N=omega/seed/ng/target
+  om spir-blood src/vk.om src/kern.om $E/config.om $E/safetensors.om src/llama.om src/gen.om src/unicode.om src/tok.om src/server.om src/main.om
+  om vkrun src/vk.om src/vkrun.om
+  om kerndump src/kern.om src/kerndump.om
+  om tilevk $G/sha256_dyn.om $N/target_desc.om $N/chips_tsv.om $N/regalloc.om $G/ir.om $G/budget.om $G/emit_spv.om src/tilevk.om
+}
 HOSTT=a64linux; [ "$(uname -m)" != x86_64 ] || HOSTT=x86linux
 for u in emit val run conform llm_emit llm_conform llm_run verify; do om $u "$S/$u.om"; done
 om kit omega/seed/build/common.om "$S/kit.om"
-tile; opencl
+tile; opencl; runtime
 if [ "$T" = "$HOSTT" ]; then
   mkdir -p "$OUT/modules"
   for k in vadd vmul vsub vmax fsum16 rmsnorm gemm16; do for e in cl vk; do "$OUT/emit" $k $e > "$OUT/modules/$k.$e.spv"; done; done

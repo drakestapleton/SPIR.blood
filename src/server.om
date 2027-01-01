@@ -1,0 +1,787 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton
+note src/server.om: the HTTP side. One request at a time on 127.0.0.1.
+note   GET  /health            {"status":"ok"}
+note   POST /v1/completions        {"prompt": "text" or [1, 2, 3], "max_tokens": 16}
+note   POST /v1/chat/completions   {"messages": [{"role": "user", "content": "text"}], "max_tokens": 16}
+note The answer holds the text, the token numbers and the counts. Generation is greedy.
+note Library unit; names start with srv. Composes after src/llama.om, src/gen.om and src/tok.om, before src/main.om.
+note Text needs a tokenizer.json that src/tok.om reads, and chat a chat template it knows.
+note Without tokenizer.json, each byte of the prompt is its own token number.
+
+extern "libc.so.6" "poll" fn srvPoll packed 3 to int
+extern "libc.so.6" "send" fn srvSend packed 4 to long
+
+const SRV_IN ulong 262144
+const SRV_OUT ulong 1048576
+global srvN ulong 1
+
+text srvKp "\"prompt\""
+text srvKm "\"max_tokens\""
+text srvKs "\"stream\""
+text srvGh "GET /health "
+text srvPc "POST /v1/completions "
+text srvPm "POST /v1/chat/completions "
+text srvKg "\"messages\""
+text srvKr "\"role\""
+text srvKo "\"content\""
+text srvRs "system"
+text srvCl "content-length:"
+text srvH1 "HTTP/1.1 "
+text srvH2 "\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+text srvH3 "\r\n\r\n"
+text srvOk "200 OK"
+text srvBad "400 Bad Request"
+text srvNo "404 Not Found"
+text srvJh "{\"status\":\"ok\"}\n"
+text srvJa "{\"object\":\"text_completion\",\"model\":\"spir-blood\",\"choices\":[{\"index\":0,\"text\":\""
+text srvJ1 "{\"object\":\"chat.completion\",\"model\":\"spir-blood\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\""
+text srvJ2 "\"},\"tokens\":["
+text srvJb "\",\"tokens\":["
+text srvJc "],\"finish_reason\":\""
+text srvJs "stop"
+text srvJl "length"
+text srvJd "\"}],\"usage\":{\"prompt_tokens\":"
+text srvJe ",\"completion_tokens\":"
+text srvJf ",\"total_tokens\":"
+text srvJg "}}\n"
+text srvE0 "{\"error\":{\"message\":\""
+text srvE1 "\"}}\n"
+text srvEr "the request needs a JSON body with a prompt"
+text srvEc "the prompt is empty or longer than the context"
+text srvEv "a token number is outside the vocabulary"
+text srvEs "streaming is not part of this server; leave stream out"
+text srvEn "unknown path"
+text srvEt "this model's tokenizer.json uses a rule this server does not have; send token numbers"
+text srvEg "chat needs a messages list of role and content text"
+text srvEm "this model's chat template is not one this server has; use /v1/completions"
+text srvUp "listening on 127.0.0.1:"
+text srvNl "\n"
+text srvEl "spir-blood: cannot listen on that port\n"
+
+note srvPut: append text t to the answer in O; srvN 0 is its length
+fn srvPut O edit uchar * t view uchar * to void
+  p = get srvN 0
+  n = len t
+  if gt add p n sub len O 64
+    ret
+  end
+  for i ulong n bound 4096
+    put O add p i get t i
+  end
+  put srvN 0 add p n
+end
+
+fn srvByte O edit uchar * b uchar to void
+  p = get srvN 0
+  if lt p sub len O 64
+    put O p b
+    put srvN 0 add p 1
+  end
+end
+
+fn srvNum O edit uchar * v ulong to void
+  b = new uchar 20 0
+  p = ulong 20
+  x = v
+  while or gt x 0 eq p 20 bound 20
+    p = sub p 1
+    put b p uchar add 48 rem x 10
+    x = div x 10
+  end
+  while lt p 20 bound 20
+    srvByte O get b p
+    p = add p 1
+  end
+end
+
+note srvHex: backslash u 00 XX
+fn srvHex O edit uchar * b uchar to void
+  srvByte O 92
+  srvByte O 117
+  srvByte O 48
+  srvByte O 48
+  for k ulong 2
+    d = and shr ulong b mul sub 1 k 4 15
+    if lt d 10
+      srvByte O uchar add 48 d
+    else
+      srvByte O uchar add 87 d
+    end
+  end
+end
+
+note srvEsc: write bytes a .. b of S as JSON string content. Well formed UTF-8 passes; a stray byte becomes U+FFFD.
+fn srvEsc O edit uchar * S view uchar * n ulong to void
+  i = ulong 0
+  while lt i n bound 1048576
+    c = get S i
+    if lt c 128
+      if or eq c 34 eq c 92
+        srvByte O 92
+        srvByte O c
+      else
+        if or lt c 32 eq c 127
+          srvHex O c
+        else
+          srvByte O c
+        end
+      end
+      i = add i 1
+      continue
+    end
+    k = ulong 0
+    if and ge c 194 le c 223
+      k = ulong 2
+    end
+    if and ge c 224 le c 239
+      k = ulong 3
+    end
+    if and ge c 240 le c 244
+      k = ulong 4
+    end
+    good = and ne k 0 le add i k n
+    if good
+      for j ulong sub k 1 bound 4
+        if ne and get S add add i j 1 192 128
+          good = false
+        end
+      end
+      if good
+        c2 = get S add i 1
+        if or or and eq c 224 lt c2 160 and eq c 237 ge c2 160 or and eq c 240 lt c2 144 and eq c 244 ge c2 144
+          good = false
+        end
+      end
+    end
+    if good
+      for j ulong k bound 4
+        srvByte O get S add i j
+      end
+      i = add i k
+    else
+      srvByte O 239
+      srvByte O 191
+      srvByte O 189
+      i = add i 1
+    end
+  end
+end
+
+note srvAll: send n bytes of B from off on; stops when the client is gone
+fn srvAll fd int B view uchar * n ulong to void
+  a = new ulong 4 0
+  base = cAddr B 0 0
+  p = ulong 0
+  while lt p n bound 65536
+    put a 0 ulong fd
+    put a 1 add base p
+    put a 2 sub n p
+    put a 3 0x4000
+    w = srvSend a
+    if le w 0
+      ret
+    end
+    p = add p ulong w
+  end
+end
+
+note srvReply: status line and headers, then the answer in O
+fn srvReply fd int st view uchar * O view uchar * to void
+  h = new uchar 512 0
+  n = get srvN 0
+  put srvN 0 0
+  srvPut h srvH1
+  srvPut h st
+  srvPut h srvH2
+  srvNum h n
+  srvPut h srvH3
+  srvAll fd h get srvN 0
+  srvAll fd O n
+end
+
+fn srvErr fd int st view uchar * msg view uchar * O edit uchar * to void
+  put srvN 0 0
+  srvPut O srvE0
+  srvPut O msg
+  srvPut O srvE1
+  srvReply fd st O
+end
+
+fn srvLow c uchar to uchar
+  if and ge c 65 le c 90
+    ret add c 32
+  end
+  ret c
+end
+
+note srvAt: does B hold t at p (letters of B folded to lower case when fold is set)?
+fn srvAt B view uchar * p ulong t view uchar * fold bool to bool
+  if gt add p len t len B
+    ret false
+  end
+  for i ulong len t bound 64
+    c = get B add p i
+    if fold
+      c = srvLow c
+    end
+    if ne c get t i
+      ret false
+    end
+  end
+  ret true
+end
+
+note srvRead: a whole request into B: its length, with the offset of the body in srvN 0; 0 when it is broken or slow
+fn srvRead fd int B edit uchar * to ulong
+  pf = new ulong 1 0
+  a = new ulong 3 0
+  n = ulong 0
+  body = ulong 0
+  need = ulong 0
+  while lt n sub SRV_IN 1 bound 4096
+    put pf 0 or ulong fd shl ulong 1 32
+    put a 0 srvWordAt pf
+    put a 1 1
+    put a 2 10000
+    if le srvPoll a 0
+      ret 0
+    end
+    g = read fd B n sub sub SRV_IN 1 n
+    if le g 0
+      ret 0
+    end
+    from = ulong 0
+    if gt n 3
+      from = sub n 3
+    end
+    n = add n ulong g
+    if eq body 0
+      i = from
+      while lt add i 3 n bound 262144
+        if eq get uint B i 0x0a0d0a0d
+          body = add i 4
+          need = body
+          k = ulong 0
+          while lt k i bound 262144
+            if and eq get B k 10 srvAt B add k 1 srvCl true
+              p = add k 16
+              v = ulong 0
+              while lt p i bound 64
+                c = ulong get B p
+                if and ge c 48 le c 57
+                  v = add mul v 10 sub c 48
+                end
+                if or eq c 13 gt v SRV_IN
+                  break
+                end
+                p = add p 1
+              end
+              need = add body v
+            end
+            k = add k 1
+          end
+          break
+        end
+        i = add i 1
+      end
+    end
+    if and ne body 0 ge n need
+      put srvN 0 body
+      ret need
+    end
+    if gt need sub SRV_IN 1
+      ret 0
+    end
+  end
+  ret 0
+end
+
+extern "libc.so.6" "memcpy" fn srvAddrL a view ulong * s ulong n ulong to ulong
+fn srvWordAt w view ulong * to ulong
+  ret srvAddrL w 0 0
+end
+
+note srvKey: the offset of the value of a top level key in the JSON object between p and n, or 0
+fn srvKey B view uchar * p0 ulong n ulong key view uchar * to ulong
+  p = p0
+  depth = ulong 0
+  while lt p n bound 262144
+    c = get B p
+    if eq c 34
+      hit = and eq depth 1 srvAt B p key false
+      p = add p 1
+      while lt p n bound 262144
+        c = get B p
+        if eq c 92
+          p = add p 2
+          continue
+        end
+        if eq c 34
+          break
+        end
+        p = add p 1
+      end
+      p = srvWs B add p 1 n
+      if and hit lt p n
+        if eq get B p 58
+          ret srvWs B add p 1 n
+        end
+      end
+      continue
+    end
+    if or eq c 123 eq c 91
+      depth = add depth 1
+    end
+    if and gt depth 0 or eq c 125 eq c 93
+      depth = sub depth 1
+    end
+    p = add p 1
+  end
+  ret 0
+end
+
+fn srvWs B view uchar * p0 ulong n ulong to ulong
+  p = p0
+  while lt p n bound 262144
+    c = get B p
+    if or or eq c 32 eq c 9 or eq c 10 eq c 13
+      p = add p 1
+    else
+      break
+    end
+  end
+  ret p
+end
+
+fn srvInt B view uchar * p0 ulong n ulong to ulong
+  p = p0
+  v = ulong 0
+  while lt p n bound 10
+    c = ulong get B p
+    if or lt c 48 gt c 57
+      break
+    end
+    v = add mul v 10 sub c 48
+    p = add p 1
+  end
+  ret v
+end
+
+fn srvHex4 B view uchar * p ulong n ulong to ulong
+  v = ulong 0
+  for i ulong 4
+    if ge add p i n
+      ret 0xfffd
+    end
+    v = add mul v 16 tkHex get B add p i
+  end
+  ret v
+end
+
+note srvText: decode the JSON string at p (after its quote) onto the end of ctIn; its length in bytes
+fn srvText B view uchar * p0 ulong n ulong to ulong
+  p = p0
+  o = ulong 0
+  while lt p n bound 262144
+    c = get B p
+    if eq c 34
+      break
+    end
+    if ne c 92
+      ctIn1 c
+      o = add o 1
+      p = add p 1
+      continue
+    end
+    if ge add p 1 n
+      break
+    end
+    e = get B add p 1
+    p = add p 2
+    if ne e 117
+      if eq e 110
+        e = uchar 10
+      end
+      if eq e 116
+        e = uchar 9
+      end
+      if eq e 114
+        e = uchar 13
+      end
+      if eq e 98
+        e = uchar 8
+      end
+      if eq e 102
+        e = uchar 12
+      end
+      ctIn1 e
+      o = add o 1
+      continue
+    end
+    u = srvHex4 B p n
+    p = add p 4
+    if and ge u 0xd800 lt u 0xdc00
+      w = srvHex4 B add p 2 n
+      if and ge w 0xdc00 lt w 0xe000
+        u = add 0x10000 add shl sub u 0xd800 10 sub w 0xdc00
+        p = add p 6
+      end
+    end
+    if lt u 0x80
+      ctIn1 uchar u
+      o = add o 1
+    else
+      if lt u 0x800
+        ctIn1 uchar or 0xc0 shr u 6
+        o = add o 1
+      else
+        if lt u 0x10000
+          ctIn1 uchar or 0xe0 shr u 12
+          o = add o 1
+        else
+          ctIn1 uchar or 0xf0 shr u 18
+          ctIn1 uchar or 0x80 and shr u 12 63
+          o = add o 2
+        end
+        ctIn1 uchar or 0x80 and shr u 6 63
+        o = add o 1
+      end
+      ctIn1 uchar or 0x80 and u 63
+      o = add o 1
+    end
+  end
+  ret o
+end
+
+note srvPrompt: the prompt at p into mPrompt; its token count, 0 when there is none
+fn srvPrompt B view uchar * p ulong n ulong to ulong
+  c = get B p
+  if eq c 91
+    q = srvWs B add p 1 n
+    k = ulong 0
+    while and lt q n ne get B q 93 bound 131072
+      c = get B q
+      if or lt c 48 gt c 57
+        ret 0
+      end
+      if ge k 131072
+        ret k
+      end
+      put mPrompt k srvInt B q n
+      k = add k 1
+      while and lt q n and ge get B q 48 le get B q 57 bound 20
+        q = add q 1
+      end
+      q = srvWs B q n
+      if lt q n
+        if eq get B q 44
+          q = srvWs B add q 1 n
+        end
+      end
+    end
+    ret k
+  end
+  if ne c 34
+    ret 0
+  end
+  put ctInN 0 0
+  t = srvText B add p 1 n
+  if ne get tkState 0 1
+    if gt t 131072
+      ret 131072
+    end
+    for i ulong t bound 131072
+      put mPrompt i ulong get ctIn i
+    end
+    ret t
+  end
+  put ctN 0 0
+  ctEncode 0 t
+  ret tkPrompt
+end
+
+note srvEnd: the place after the JSON value at p
+fn srvEnd B view uchar * p0 ulong n ulong to ulong
+  p = p0
+  depth = ulong 0
+  while lt p n bound 262144
+    c = get B p
+    if eq c 34
+      p = add p 1
+      while and lt p n ne get B p 34 bound 262144
+        if eq get B p 92
+          p = add p 1
+        end
+        p = add p 1
+      end
+    end
+    if or eq c 123 eq c 91
+      depth = add depth 1
+    end
+    if or eq c 125 eq c 93
+      if le depth 1
+        ret add p 1
+      end
+      depth = sub depth 1
+    end
+    p = add p 1
+    if and eq depth 0 eq c 34
+      ret p
+    end
+  end
+  ret n
+end
+
+note srvTalk: the messages list at p0 as a chat prompt in mPrompt; its token count, 0 when the list is not right
+fn srvTalk B view uchar * p0 ulong n ulong to ulong
+  if ne get B p0 91
+    ret 0
+  end
+  p = srvWs B add p0 1 n
+  first = true
+  while lt p n bound 65536
+    if ne get B p 123
+      ret 0
+    end
+    e = srvEnd B p n
+    r = srvKey B p e srvKr
+    c = srvKey B p e srvKo
+    if or eq r 0 eq c 0
+      ret 0
+    end
+    if or ne get B r 34 ne get B c 34
+      ret 0
+    end
+    if first
+      put ctInN 0 0
+      k = srvText B add r 1 e
+      sys = eq k len srvRs
+      for i ulong len srvRs
+        if sys
+          sys = eq get ctIn i get srvRs i
+        end
+      end
+      tkBegin sys
+      first = false
+    end
+    put ctInN 0 0
+    k = srvText B add r 1 e
+    ctIn1 10
+    k = srvText B add c 1 e
+    tkSay
+    p = srvWs B e n
+    if ge p n
+      ret 0
+    end
+    if eq get B p 93
+      tkAsk
+      ret tkPrompt
+    end
+    if ne get B p 44
+      ret 0
+    end
+    p = srvWs B add p 1 n
+  end
+  ret 0
+end
+
+note srvDecode: the bytes of tokens mOut[0 .. g) into S; how many
+fn srvDecode S edit uchar * g ulong to ulong
+  o = ulong 0
+  for i ulong g bound 131072
+    t = get mOut i
+    if eq t get lmC 9
+      continue
+    end
+    if ne get tkState 0 1
+      if and lt t 256 lt o len S
+        put S o uchar t
+        o = add o 1
+      end
+      continue
+    end
+    if lt t get cvN 0
+      if eq get cvType t 1
+        a = ulong get cvOff t
+        k = ulong get cvLen t
+        if le add o k len S
+          for j ulong k bound 65536
+            put S add o j get cvRaw add a j
+          end
+          o = add o k
+        end
+      end
+    end
+  end
+  ret o
+end
+
+fn srvComplete M edit uchar * L edit f32 * np ulong m ulong to ulong
+  ret mGen M L np m -1
+end
+
+note srvMake: write the whole answer for g generated tokens after np prompt tokens
+fn srvMake O edit uchar * S edit uchar * np ulong g ulong chat bool to void
+  s = srvDecode S g
+  put srvN 0 0
+  if chat
+    srvPut O srvJ1
+  else
+    srvPut O srvJa
+  end
+  srvEsc O S s
+  if chat
+    srvPut O srvJ2
+  else
+    srvPut O srvJb
+  end
+  for i ulong g bound 131072
+    if gt i 0
+      srvByte O 44
+    end
+    srvNum O get mOut i
+  end
+  srvPut O srvJc
+  fin = false
+  if gt g 0
+    fin = eq get mOut sub g 1 get lmC 9
+  end
+  if fin
+    srvPut O srvJs
+  else
+    srvPut O srvJl
+  end
+  srvPut O srvJd
+  srvNum O np
+  srvPut O srvJe
+  srvNum O g
+  srvPut O srvJf
+  srvNum O add np g
+  srvPut O srvJg
+end
+
+fn srvOne fd int M edit uchar * L edit f32 * to void
+  B = new uchar SRV_IN 0
+  O = new uchar SRV_OUT 0
+  S = new uchar 524288 0
+  n = srvRead fd B
+  if eq n 0
+    ret
+  end
+  body = get srvN 0
+  if srvAt B 0 srvGh false
+    put srvN 0 0
+    srvPut O srvJh
+    srvReply fd srvOk O
+    ret
+  end
+  chat = srvAt B 0 srvPm false
+  if not or chat srvAt B 0 srvPc false
+    srvErr fd srvNo srvEn O
+    ret
+  end
+  p = ulong 0
+  if chat
+    if eq get tkChat 0 0
+      srvErr fd srvBad srvEm O
+      ret
+    end
+    p = srvKey B body n srvKg
+  else
+    p = srvKey B body n srvKp
+  end
+  if or eq p 0 ge p n
+    if chat
+      srvErr fd srvBad srvEg O
+    else
+      srvErr fd srvBad srvEr O
+    end
+    ret
+  end
+  if and eq get B p 34 eq get tkState 0 2
+    srvErr fd srvBad srvEt O
+    ret
+  end
+  q = srvKey B body n srvKs
+  if gt q 0
+    if eq get B q 116
+      srvErr fd srvBad srvEs O
+      ret
+    end
+  end
+  np = ulong 0
+  if chat
+    np = srvTalk B p n
+    if eq np 0
+      srvErr fd srvBad srvEg O
+      ret
+    end
+  else
+    np = srvPrompt B p n
+  end
+  m = ulong 16
+  q = srvKey B body n srvKm
+  if gt q 0
+    m = srvInt B q n
+  end
+  if gt m 16384
+    m = ulong 16384
+  end
+  if gt m get lmC 7
+    m = get lmC 7
+  end
+  bad = mCheck np
+  if eq bad 1
+    srvErr fd srvBad srvEc O
+    ret
+  end
+  if eq bad 2
+    srvErr fd srvBad srvEv O
+    ret
+  end
+  g = srvComplete M L np m
+  srvMake O S np g chat
+  srvReply fd srvOk O
+end
+
+fn srvRun M edit uchar * L edit f32 * port ulong to void
+  a = new uchar 16 0
+  one = new uchar 4 0
+  tp = new uchar 1024 0
+  tkLoad
+  put a 0 2
+  put a 2 uchar and shr port 8 255
+  put a 3 uchar and port 255
+  put a 4 127
+  put a 7 1
+  put one 0 1
+  s = socknew 2 524289 0
+  r = s
+  if ge s 0
+    r = sockopt int s 1 2 one 0 4
+  end
+  if ge r 0
+    r = bind int s a 0 16
+  end
+  if eq r 0
+    r = listen int s 16
+  end
+  if ne r 0
+    vkDie srvEl 6
+  end
+  put srvN 0 0
+  srvPut tp srvUp
+  srvNum tp port
+  srvPut tp srvNl
+  w = write 2 tp 0 get srvN 0
+  w = w
+  while true bound 9223372036854775807
+    c = accept int s 524288
+    if ge c 0
+      srvOne int c M L
+      z = fclose int c
+      z = z
+    end
+  end
+end

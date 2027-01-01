@@ -1,0 +1,1029 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton
+note src/tok.om: the exact tokenizer of a model's tokenizer.json: single digits, then GPT-2's word rule, then byte
+note pairs merged lowest rank first (the SmolLM family). A file with another rule is refused, never guessed at.
+note Library unit; names start with tk, ct and cv. Composes after src/unicode.om and src/vk.om, before src/server.om.
+
+note tkF: the JSON file being read; tkN its length. tkEnd: where free space in cvRaw starts.
+global tkF uchar *
+global tkN ulong 1
+global tkEnd ulong 1
+note tkState: 0 no tokenizer.json, 1 ready, 2 a file this unit does not read. tkChat: 1 when chat works.
+global tkState ulong 1
+global tkChat ulong 1
+global tkStart ulong 1
+global tkStop ulong 1
+note tkW: 0 write position, 1 characters outside the byte alphabet
+global tkW ulong 2
+
+note The vocabulary: bytes of token i are cvRaw[cvOff i .. + cvLen i]; cvType 1 is plain text, 3 a marker.
+global cvRaw uchar *
+global cvOff uint *
+global cvLen uint *
+global cvType uchar *
+global cvN ulong 1
+global cvHash uint *
+global cvPairK ulong *
+global cvPairR uint *
+global cvPairT uint *
+global cvBack short 512
+global ctIn uchar *
+global ctInN ulong 1
+global ctIds uint *
+global ctN ulong 1
+global ctCp ulong 1
+global ctSize ulong 1
+global ctLet uint 4096
+global ctNum uint 1024
+global ctByte uint 256
+global ctTok uint *
+global ctNext uint *
+global ctPrev uint *
+global ctHeap ulong *
+global ctHeapN ulong 1
+
+text tkTf "/tokenizer.json"
+text tkTc "/tokenizer_config.json"
+text tkKmodel "model"
+text tkKtype "type"
+text tkKvocab "vocab"
+text tkKmerges "merges"
+text tkKadded "added_tokens"
+text tkKid "id"
+text tkKcontent "content"
+text tkKpre "pre_tokenizer"
+text tkKnorm "normalizer"
+text tkKtpl "chat_template"
+text tkVbpe "\"BPE\""
+text tkVnull "null"
+text tkVpre "{\"type\":\"Sequence\",\"pretokenizers\":[{\"type\":\"Digits\",\"individual_digits\":true},{\"type\":\"ByteLevel\",\"add_prefix_space\":false,\"trim_offsets\":true,\"use_regex\":true}]}"
+note The chat template this unit applies, as it stands in tokenizer_config.json. Chat stays off for any other.
+text tkVtpl "\"{% for message in messages %}{% if loop.first and messages[0]['role'] != 'system' %}{{ '<|im_start|>system\\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face<|im_end|>\\n' }}{% endif %}{{'<|im_start|>' + message['role'] + '\\n' + message['content'] + '<|im_end|>' + '\\n'}}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\\n' }}{% endif %}\""
+text tkTstart "<|im_start|>"
+text tkTstop "<|im_end|>"
+text tkTdef "system\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face"
+text tkTask "assistant\n"
+text tkTnl "\n"
+text tkEmem "tokenizer: not enough memory\n"
+
+fn cgNeed r long to void
+  if lt r 0
+    vkDie tkEmem 3
+  end
+end
+
+note tkFile: read the file named by the model folder and t into tkF
+fn tkFile t view uchar * to bool
+  b = new uchar 1024 0
+  dn = get engModelDirLen 0
+  for i ulong dn bound 512
+    put b i get engModelDir i
+  end
+  for i ulong len t bound 64
+    put b add dn i get t i
+  end
+  put tkN 0 0
+  fd = fopen b 0 add dn len t 0 0
+  if lt fd 0
+    ret false
+  end
+  n = ulong 0
+  while true bound 1000000
+    if lt sub len tkF n 65536
+      rn = enlarge tkF add mul n 2 1048576
+      cgNeed rn
+    end
+    r = read int fd tkF n 65536
+    if le r 0
+      break
+    end
+    n = add n ulong r
+  end
+  z = fclose int fd
+  z = z
+  put tkN 0 n
+  ret gt n 0
+end
+
+fn tkC p ulong to uchar
+  if ge p get tkN 0
+    ret 0
+  end
+  ret get tkF p
+end
+
+fn tkWs p0 ulong to ulong
+  p = p0
+  while true bound 1000000000
+    c = tkC p
+    if not or or eq c 32 eq c 9 or eq c 10 eq c 13
+      break
+    end
+    p = add p 1
+  end
+  ret p
+end
+
+note tkQuote: the place after the closing quote of the string at p
+fn tkQuote p0 ulong to ulong
+  p = add p0 1
+  while lt p get tkN 0 bound 1000000000
+    c = tkC p
+    if eq c 34
+      ret add p 1
+    end
+    p = add p 1
+    if eq c 92
+      p = add p 1
+    end
+  end
+  ret p
+end
+
+note tkSkip: the place after the JSON value at p
+fn tkSkip p0 ulong to ulong
+  p = p0
+  depth = ulong 0
+  while lt p get tkN 0 bound 1000000000
+    c = tkC p
+    if eq c 34
+      p = tkQuote p
+    else
+      if or eq c 123 eq c 91
+        depth = add depth 1
+      end
+      if or eq c 125 eq c 93
+        if eq depth 0
+          ret p
+        end
+        depth = sub depth 1
+      end
+      if and eq depth 0 or eq c 44 or eq c 32 or eq c 9 or eq c 10 eq c 13
+        ret p
+      end
+      p = add p 1
+    end
+    if eq depth 0
+      c = tkC p
+      if or or eq c 44 eq c 125 or eq c 93 or eq c 32 or eq c 10 eq c 13
+        ret p
+      end
+    end
+  end
+  ret p
+end
+
+note tkNext: from the end of a value to the next one of the same array or object, or 0 after the last
+fn tkNext p0 ulong to ulong
+  p = tkWs p0
+  if eq tkC p 44
+    ret tkWs add p 1
+  end
+  ret 0
+end
+
+note tkIs: does the value at p read t, white space aside?
+fn tkIs p0 ulong t view uchar * to bool
+  p = p0
+  for i ulong len t bound 4096
+    p = tkWs p
+    if ne tkC p get t i
+      ret false
+    end
+    p = add p 1
+  end
+  ret true
+end
+
+note tkKey: the value of a key in the object at p, or 0
+fn tkKey p0 ulong key view uchar * to ulong
+  if ne tkC p0 123
+    ret 0
+  end
+  p = tkWs add p0 1
+  while eq tkC p 34 bound 16777216
+    q = tkQuote p
+    v = tkWs add tkWs q 1
+    if eq sub sub q p 2 len key
+      if tkIs add p 1 key
+        ret v
+      end
+    end
+    p = tkNext tkSkip v
+    if eq p 0
+      ret 0
+    end
+  end
+  ret 0
+end
+
+fn tkInt p0 ulong to ulong
+  p = p0
+  v = ulong 0
+  for i ulong 10
+    c = ulong tkC p
+    if or lt c 48 gt c 57
+      break
+    end
+    v = add mul v 10 sub c 48
+    p = add p 1
+  end
+  ret v
+end
+
+fn tkHex c uchar to ulong
+  if and ge c 48 le c 57
+    ret ulong sub c 48
+  end
+  d = or c 32
+  if and ge d 97 le d 102
+    ret ulong sub d 87
+  end
+  ret 0
+end
+
+fn tkPut b ulong to void
+  w = get tkW 0
+  if ge add w 16 len cvRaw
+    rn = enlarge cvRaw add mul len cvRaw 2 1048576
+    cgNeed rn
+  end
+  put cvRaw w uchar b
+  put tkW 0 add w 1
+end
+
+note tkRead: decode the JSON string at p into cvRaw at tkW 0. With back set, letters become the bytes they stand
+note for and tkW 1 counts the ones that stand for none; otherwise the string is stored as UTF-8.
+fn tkRead p0 ulong back bool to void
+  p = add p0 1
+  while lt p get tkN 0 bound 1000000
+    c = ulong tkC p
+    if eq c 34
+      ret
+    end
+    p = add p 1
+    k = ulong 0
+    if ge c 0xf0
+      k = 3
+      c = and c 7
+    else
+      if ge c 0xe0
+        k = 2
+        c = and c 15
+      else
+        if ge c 0xc0
+          k = 1
+          c = and c 31
+        end
+      end
+    end
+    for i ulong k bound 3
+      c = or shl c 6 and ulong tkC p 63
+      p = add p 1
+    end
+    if and eq c 92 eq k 0
+      e = ulong tkC p
+      p = add p 1
+      c = e
+      if eq e 110
+        c = 10
+      end
+      if eq e 116
+        c = 9
+      end
+      if eq e 114
+        c = 13
+      end
+      if eq e 98
+        c = 8
+      end
+      if eq e 102
+        c = 12
+      end
+      if eq e 117
+        c = 0
+        for i ulong 4
+          c = or shl c 4 tkHex tkC p
+          p = add p 1
+        end
+      end
+    end
+    if back
+      v = int -1
+      if lt c 512
+        v = int get cvBack c
+      end
+      if lt v 0
+        put tkW 1 add get tkW 1 1
+      else
+        tkPut ulong v
+      end
+    else
+      if lt c 0x80
+        tkPut c
+      else
+        if lt c 0x800
+          tkPut or 0xc0 shr c 6
+        else
+          if lt c 0x10000
+            tkPut or 0xe0 shr c 12
+          else
+            tkPut or 0xf0 shr c 18
+            tkPut or 0x80 and shr c 12 63
+          end
+          tkPut or 0x80 and shr c 6 63
+        end
+        tkPut or 0x80 and c 63
+      end
+    end
+  end
+end
+
+note tkVocab: the tokens of the vocabulary at v and the markers at a. False when a number is out of range.
+fn tkVocab v ulong a ulong to bool
+  top = ulong 0
+  p = tkWs add v 1
+  while eq tkC p 34 bound 16777216
+    q = tkWs add tkWs tkQuote p 1
+    x = tkInt q
+    if gt x top
+      top = x
+    end
+    p = tkNext tkSkip q
+    if eq p 0
+      break
+    end
+  end
+  m = ulong 0
+  if ne a 0
+    m = tkWs add a 1
+  end
+  while eq tkC m 123 bound 1000000
+    x = tkInt tkKey m tkKid
+    if gt x top
+      top = x
+    end
+    m = tkNext tkSkip m
+    if eq m 0
+      break
+    end
+  end
+  if or eq top 0 ge top 4000000
+    ret false
+  end
+  n = add top 1
+  put cvN 0 n
+  rn = enlarge cvOff n
+  cgNeed rn
+  rn = enlarge cvLen n
+  cgNeed rn
+  rn = enlarge cvType n
+  cgNeed rn
+  put tkW 0 0
+  p = tkWs add v 1
+  while eq tkC p 34 bound 16777216
+    q = tkWs add tkWs tkQuote p 1
+    id = tkInt q
+    from = get tkW 0
+    put tkW 1 0
+    tkRead p true
+    put cvOff id uint from
+    put cvLen id uint sub get tkW 0 from
+    put cvType id 1
+    if ne get tkW 1 0
+      put cvType id 3
+    end
+    p = tkNext tkSkip q
+    if eq p 0
+      break
+    end
+  end
+  m = 0
+  if ne a 0
+    m = tkWs add a 1
+  end
+  while eq tkC m 123 bound 1000000
+    id = tkInt tkKey m tkKid
+    from = get tkW 0
+    tkRead tkKey m tkKcontent false
+    put cvOff id uint from
+    put cvLen id uint sub get tkW 0 from
+    put cvType id 3
+    m = tkNext tkSkip m
+    if eq m 0
+      break
+    end
+  end
+  put tkEnd 0 get tkW 0
+  h = ulong 1024
+  while lt h mul n 2 bound 40
+    h = mul h 2
+  end
+  rn = enlarge cvHash h
+  cgNeed rn
+  for id ulong n bound 4000000
+    k = ulong get cvLen id
+    if and eq get cvType id 1 gt k 0
+      b = ulong get cvOff id
+      if lt cgFind b k 0
+        s = cgHashAt b k
+        while ne get cvHash s 0 bound 100000000
+          s = and add s 1 sub len cvHash 1
+        end
+        put cvHash s uint add id 1
+      end
+    end
+  end
+  ret true
+end
+
+note tkMerges: the merge list at v, lowest rank first, each "a b" or ["a", "b"]
+fn tkMerges v ulong to void
+  n = ulong 0
+  p = tkWs add v 1
+  while or eq tkC p 34 eq tkC p 91 bound 16777216
+    n = add n 1
+    p = tkNext tkSkip p
+    if eq p 0
+      break
+    end
+  end
+  h = ulong 1024
+  while lt h mul n 2 bound 40
+    h = mul h 2
+  end
+  rn = enlarge cvPairK h
+  cgNeed rn
+  rn = enlarge cvPairR h
+  cgNeed rn
+  rn = enlarge cvPairT h
+  cgNeed rn
+  p = tkWs add v 1
+  for r ulong n bound 16777216
+    ps = add get tkEnd 0 1024
+    put tkW 0 ps
+    la = ulong 0
+    if eq tkC p 91
+      q = tkWs add p 1
+      tkRead q true
+      la = sub get tkW 0 ps
+      tkRead tkNext tkQuote q true
+    else
+      note A space never stands for a byte, so tkRead leaves it out; the halves split at its place in the file.
+      q = add p 1
+      while and ne tkC q 32 ne tkC q 34 bound 65536
+        if eq tkC q 92
+          q = add q 1
+        end
+        q = add q 1
+      end
+      put tkF q 34
+      tkRead p true
+      la = sub get tkW 0 ps
+      tkRead q true
+      put tkF q 32
+    end
+    n2 = sub get tkW 0 ps
+    a = cgFind ps la
+    b = cgFind add ps la sub n2 la
+    t = cgFind ps n2
+    if and and ge a 0 ge b 0 ge t 0
+      s = cgPairSlot cgPairKey ulong a ulong b
+      if eq get cvPairK s 0
+        put cvPairK s cgPairKey ulong a ulong b
+        put cvPairR s uint r
+        put cvPairT s uint t
+      end
+    end
+    p = tkNext tkSkip p
+  end
+end
+
+note tkMarker: the number of the marker named t, or the vocabulary size
+fn tkMarker t view uchar * to ulong
+  for id ulong get cvN 0 bound 4000000
+    if and ne get cvType id 1 eq ulong get cvLen id len t
+      a = ulong get cvOff id
+      same = true
+      for i ulong len t bound 64
+        if ne get cvRaw add a i get t i
+          same = false
+          break
+        end
+      end
+      if same
+        ret id
+      end
+    end
+  end
+  ret get cvN 0
+end
+
+note tkLoad: read tokenizer.json and, for chat, tokenizer_config.json of the model folder
+fn tkLoad to void
+  put tkState 0 0
+  put tkChat 0 0
+  if not tkFile tkTf
+    ret
+  end
+  put tkState 0 2
+  o = tkWs 0
+  m = tkKey o tkKmodel
+  e = tkKey o tkKnorm
+  if or or eq m 0 eq tkKey o tkKpre 0 eq tkKey m tkKvocab 0
+    ret
+  end
+  if or or not tkIs tkKey o tkKpre tkVpre not tkIs tkKey m tkKtype tkVbpe and ne e 0 not tkIs e tkVnull
+    ret
+  end
+  if eq tkKey m tkKmerges 0
+    ret
+  end
+  cgBackInit
+  if not tkVocab tkKey m tkKvocab tkKey o tkKadded
+    ret
+  end
+  tkMerges tkKey m tkKmerges
+  ctInit
+  put tkState 0 1
+  put tkStart 0 tkMarker tkTstart
+  put tkStop 0 tkMarker tkTstop
+  if or eq get tkStart 0 get cvN 0 eq get tkStop 0 get cvN 0
+    ret
+  end
+  if tkFile tkTc
+    c = tkKey tkWs 0 tkKtpl
+    if ne c 0
+      if and eq sub tkSkip c c len tkVtpl tkSame c tkVtpl
+        put tkChat 0 1
+      end
+    end
+  end
+end
+
+note tkSame: does the file hold exactly t at p?
+fn tkSame p ulong t view uchar * to bool
+  for i ulong len t bound 4096
+    if ne tkC add p i get t i
+      ret false
+    end
+  end
+  ret true
+end
+
+fn cgHashAt a ulong n ulong to ulong
+  h = ulong 2166136261
+  for i ulong n bound 1000000
+    h = and mul xor h ulong get cvRaw add a i 16777619 0xffffffff
+  end
+  ret and xor h shr h 15 sub len cvHash 1
+end
+
+fn cgFind a ulong n ulong to long
+  h = cgHashAt a n
+  while true bound 100000000
+    c = ulong get cvHash h
+    if eq c 0
+      ret -1
+    end
+    id = sub c 1
+    if eq ulong get cvLen id n
+      b = ulong get cvOff id
+      same = true
+      for i ulong n bound 1000000
+        if ne get cvRaw add a i get cvRaw add b i
+          same = false
+          break
+        end
+      end
+      if same
+        ret long id
+      end
+    end
+    h = and add h 1 sub len cvHash 1
+  end
+  ret -1
+end
+
+fn cgPairSlot key ulong to ulong
+  h = and xor mul and key 0xffffffff 2654435761 shr key 21 sub len cvPairK 1
+  while true bound 100000000
+    k = get cvPairK h
+    if or eq k 0 eq k key
+      ret h
+    end
+    h = and add h 1 sub len cvPairK 1
+  end
+  ret 0
+end
+
+fn cgPairKey a ulong b ulong to ulong
+  ret add or shl a 32 b 1
+end
+
+fn cgBackInit to void
+  for i ulong 512
+    put cvBack i -1
+  end
+  n = ulong 0
+  for b ulong 256
+    if or or and ge b 33 le b 126 and ge b 161 le b 172 ge b 174
+      put cvBack b short b
+    else
+      put cvBack add 256 n short b
+      n = add n 1
+    end
+  end
+end
+fn ctHex s view uchar * p ulong to uint
+  v = ulong 0
+  for i ulong 6
+    c = ulong get s add p i
+    if ge c 97
+      c = sub c 39
+    end
+    v = add mul v 16 sub c 48
+  end
+  ret uint v
+end
+
+fn ctInit to void
+  for i ulong div len ucLet 6 bound 4096
+    put ctLet i ctHex ucLet mul i 6
+  end
+  for i ulong div len ucNum 6 bound 1024
+    put ctNum i ctHex ucNum mul i 6
+  end
+  ps = add get tkEnd 0 1024
+  for b ulong 256
+    put cvRaw ps uchar b
+    id = cgFind ps 1
+    if lt id 0
+      id = 0xffffffff
+    end
+    put ctByte b uint id
+  end
+end
+
+note Read the character at p: its number goes to ctCp, its length to ctSize. A stray byte counts as one symbol.
+fn ctChar p ulong e ulong to void
+  c = ulong get ctIn p
+  n = ulong 1
+  v = c
+  if ge c 0xf0
+    n = 4
+    v = and c 7
+  else
+    if ge c 0xe0
+      n = 3
+      v = and c 15
+    else
+      if ge c 0xc0
+        n = 2
+        v = and c 31
+      else
+        if ge c 0x80
+          v = 0xfffd
+        end
+      end
+    end
+  end
+  if gt add p n e
+    n = 1
+    v = 0xfffd
+  end
+  for i ulong sub n 1 bound 3
+    d = ulong get ctIn add add p i 1
+    if ne and d 0xc0 0x80
+      put ctCp 0 0xfffd
+      put ctSize 0 1
+      ret
+    end
+    v = or shl v 6 and d 63
+  end
+  put ctCp 0 v
+  put ctSize 0 n
+end
+
+fn ctIsLet c ulong to bool
+  lo = ulong 0
+  hi = div len ucLet 12
+  while lt lo hi bound 40
+    m = div add lo hi 2
+    if gt ulong get ctLet mul m 2 c
+      hi = m
+    else
+      if lt ulong get ctLet add mul m 2 1 c
+        lo = add m 1
+      else
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn ctIsNum c ulong to bool
+  lo = ulong 0
+  hi = div len ucNum 12
+  while lt lo hi bound 40
+    m = div add lo hi 2
+    if gt ulong get ctNum mul m 2 c
+      hi = m
+    else
+      if lt ulong get ctNum add mul m 2 1 c
+        lo = add m 1
+      else
+        ret true
+      end
+    end
+  end
+  ret false
+end
+
+fn ctIsSpace c ulong to bool
+  if or and ge c 9 le c 13 or eq c 32 or eq c 133 eq c 160
+    ret true
+  end
+  if lt c 5760
+    ret false
+  end
+  ret or or eq c 5760 and ge c 8192 le c 8202 or or eq c 8232 eq c 8233 or eq c 8239 or eq c 8287 eq c 12288
+end
+
+note 0 symbol, 1 letter, 2 number, 3 space
+fn ctClass c ulong to ulong
+  if ctIsSpace c
+    ret 3
+  end
+  if ctIsLet c
+    ret 1
+  end
+  if ctIsNum c
+    ret 2
+  end
+  ret 0
+end
+
+fn ctPush id ulong to void
+  n = get ctN 0
+  if ge n len ctIds
+    rn = enlarge ctIds add mul n 2 1024
+    cgNeed rn
+  end
+  put ctIds n uint id
+  put ctN 0 add n 1
+end
+
+fn ctHeapAdd k ulong to void
+  n = get ctHeapN 0
+  if ge n len ctHeap
+    rn = enlarge ctHeap add mul n 2 1024
+    cgNeed rn
+  end
+  i = n
+  while gt i 0 bound 64
+    u = div sub i 1 2
+    if le get ctHeap u k
+      break
+    end
+    put ctHeap i get ctHeap u
+    i = u
+  end
+  put ctHeap i k
+  put ctHeapN 0 add n 1
+end
+
+fn ctHeapTake to ulong
+  n = sub get ctHeapN 0 1
+  top = get ctHeap 0
+  k = get ctHeap n
+  put ctHeapN 0 n
+  i = ulong 0
+  while lt add mul i 2 1 n bound 64
+    c = add mul i 2 1
+    if and lt add c 1 n lt get ctHeap add c 1 get ctHeap c
+      c = add c 1
+    end
+    if le k get ctHeap c
+      break
+    end
+    put ctHeap i get ctHeap c
+    i = c
+  end
+  put ctHeap i k
+  ret top
+end
+
+note Put the pair that starts at i on the heap, if the two may merge. n marks the end of the list.
+fn ctTry i ulong n ulong to void
+  j = ulong get ctNext i
+  if ge j n
+    ret
+  end
+  s = cgPairSlot cgPairKey ulong get ctTok i ulong get ctTok j
+  if ne get cvPairK s 0
+    ctHeapAdd or shl ulong get cvPairR s 32 i
+  end
+end
+
+note One word: bytes p to e of ctIn
+fn ctWord p ulong e ulong to void
+  n = sub e p
+  if eq n 0
+    ret
+  end
+  if gt n len ctTok
+    rn = enlarge ctTok n
+    cgNeed rn
+    rn = enlarge ctNext n
+    cgNeed rn
+    rn = enlarge ctPrev n
+    cgNeed rn
+  end
+  note A byte the vocabulary lacks is left out, as the original tokenizer does.
+  n = ulong 0
+  for j ulong sub e p bound 1000000000
+    id = get ctByte ulong get ctIn add p j
+    if ne id 0xffffffff
+      put ctTok n id
+      put ctNext n uint add n 1
+      put ctPrev n uint n
+      if gt n 0
+        put ctPrev n uint sub n 1
+      end
+      n = add n 1
+    end
+  end
+  put ctHeapN 0 0
+  for i ulong n bound 1000000000
+    ctTry i n
+  end
+  while gt get ctHeapN 0 0 bound 1000000000
+    k = ctHeapTake
+    i = and k 0xffffffff
+    j = ulong get ctNext i
+    note Skip an entry whose pair has changed since it was added. A removed place points to itself.
+    if or ge j n eq j i
+      continue
+    end
+    s = cgPairSlot cgPairKey ulong get ctTok i ulong get ctTok j
+    if or eq get cvPairK s 0 ne ulong get cvPairR s shr k 32
+      continue
+    end
+    put ctTok i get cvPairT s
+    q = ulong get ctNext j
+    put ctNext i uint q
+    put ctNext j uint j
+    if lt q n
+      put ctPrev q uint i
+    end
+    ctTry i n
+    if gt i 0
+      ctTry ulong get ctPrev i n
+    end
+  end
+  i = ulong 0
+  while lt i n bound 1000000000
+    ctPush ulong get ctTok i
+    i = ulong get ctNext i
+  end
+end
+
+fn ctShort p ulong e ulong to ulong
+  note Length of 's 't 're 've 'm 'll 'd at p, or 0
+  if ge add p 1 e
+    ret 0
+  end
+  a = get ctIn add p 1
+  if or or eq a 115 eq a 116 or eq a 109 eq a 100
+    ret 2
+  end
+  if ge add p 2 e
+    ret 0
+  end
+  b = get ctIn add p 2
+  if or and eq a 114 eq b 101 or and eq a 118 eq b 101 and eq a 108 eq b 108
+    ret 3
+  end
+  ret 0
+end
+
+note Add the tokens of plain text, bytes p to e of ctIn. Special-token names in it stay ordinary text.
+fn ctEncode a ulong e ulong to void
+  p = a
+  while lt p e bound 1000000000
+    if eq get ctIn p 39
+      k = ctShort p e
+      if gt k 0
+        ctWord p add p k
+        p = add p k
+        continue
+      end
+    end
+    ctChar p e
+    c = get ctCp 0
+    k = ctClass c
+    q = add p get ctSize 0
+    if eq k 2
+      note Every digit stands alone
+      ctWord p q
+      p = q
+      continue
+    end
+    if eq k 3
+      note A plain space joins the word after it, unless that is a number or more space.
+      if and eq c 32 lt q e
+        ctChar q e
+        k = ctClass get ctCp 0
+        if lt k 2
+          c = 0
+        end
+      end
+      if ne c 0
+        m = p
+        k = ulong 3
+        while lt q e bound 1000000000
+          ctChar q e
+          k = ctClass get ctCp 0
+          if ne k 3
+            break
+          end
+          m = q
+          q = add q get ctSize 0
+        end
+        note A run of spaces leaves its last one for the next word, except before a number or the end.
+        if and lt q e and ne k 2 gt m p
+          q = m
+        end
+        ctWord p q
+        p = q
+        continue
+      end
+    end
+    while lt q e bound 1000000000
+      ctChar q e
+      if ne ctClass get ctCp 0 k
+        break
+      end
+      q = add q get ctSize 0
+    end
+    ctWord p q
+    p = q
+  end
+end
+
+fn ctIn1 c uchar to void
+  n = get ctInN 0
+  if ge n len ctIn
+    rn = enlarge ctIn add mul n 2 4096
+    cgNeed rn
+  end
+  put ctIn n c
+  put ctInN 0 add n 1
+end
+
+note Tokens of a fixed text
+fn ctText s view uchar * to void
+  put ctInN 0 0
+  for i ulong len s bound 65536
+    ctIn1 get s i
+  end
+  ctEncode 0 get ctInN 0
+end
+
+note tkBegin: start a chat; the model's own system message goes first when the chat brings none
+fn tkBegin given bool to void
+  put ctN 0 0
+  if not given
+    ctPush get tkStart 0
+    ctText tkTdef
+    ctPush get tkStop 0
+    ctText tkTnl
+  end
+end
+
+note tkSay: add one message; ctIn holds its role, a new line and its words
+fn tkSay to void
+  ctPush get tkStart 0
+  ctEncode 0 get ctInN 0
+  ctPush get tkStop 0
+  ctText tkTnl
+end
+
+fn tkAsk to void
+  ctPush get tkStart 0
+  ctText tkTask
+end
+
+note tkPrompt: the tokens in ctIds become the prompt; how many
+fn tkPrompt to ulong
+  n = get ctN 0
+  if gt n 131071
+    ret 131073
+  end
+  for i ulong n bound 131072
+    put mPrompt i ulong get ctIds i
+  end
+  ret n
+end

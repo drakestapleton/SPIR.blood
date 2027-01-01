@@ -1,0 +1,129 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton
+note src/tilevk.om: write one of Omega's Vulkan LLM tile kernels to a file.
+note Composes after the omega-mv units gpu/tile/{sha256_dyn,ir,budget,emit_spv}.om and seed/ng/target/*.om.
+note   tilevk CHIPS.tsv OP OUT.spv [1]     1 turns the first add into a subtract, for the checks. OP 1 to 8: fp8_gemv mxfp4_gemv rope_f32 sdpa_tile xmx_dpas_bf16
+note   gdn_step mxfp4_moe_gemm rmsnorm_mxfp4_moe
+global kvB uchar *
+global kvBent ulong 1
+text kvChip "intel-xe2"
+text kvErr "tilevk: refused\n"
+
+fn kvBad to void
+  w = write 2 kvErr 0 len kvErr
+  w = w
+  exit 1
+end
+
+fn kvGet p ulong to uint
+  w = uint 0
+  for i ulong 4
+    c = uint 0
+    if eq get ts_ob_dyn 0 0
+      c = uint get ts_ob_fast add p i
+    else
+      c = uint get ts_ob add p i
+    end
+    w = or w shl c mul i 8
+  end
+  ret w
+end
+
+fn kvPut to1 ulong w uint to ulong
+  for i ulong 4
+    put kvB add to1 i uchar and shr w mul i 8 255
+  end
+  ret add to1 4
+end
+
+note kvKeep: the module in kvB, with every float add, subtract, multiply, divide and negate decorated NoContraction (42).
+note The OpenCL form says it once for the whole kernel (ContractionOff), which Vulkan has no word for, and a
+note driver may otherwise fuse a multiply and an add, which rounds once instead of twice. Returns its length.
+fn kvKeep nb ulong to ulong
+  to1 = ulong 0
+  p = ulong 0
+  while lt p 20 bound 8
+    to1 = kvPut to1 kvGet p
+    p = add p 4
+  end
+  done = false
+  while lt p nb bound 1048576
+    w = kvGet p
+    op = and w 0xffff
+    n = ulong shr w 16
+    if eq n 0
+      kvBad
+    end
+    if and not done and ge op 19 le op 33
+      q = p
+      while lt q nb bound 1048576
+        x = kvGet q
+        c = and x 0xffff
+        if or or eq c 127 eq c 129 or or eq c 131 eq c 133 eq c 136
+          to1 = kvPut to1 0x00030047
+          to1 = kvPut to1 kvGet add q 8
+          to1 = kvPut to1 42
+        end
+        if eq shr x 16 0
+          kvBad
+        end
+        q = add q mul 4 ulong shr x 16
+      end
+      done = true
+    end
+    if and eq op 129 eq get kvBent 0 1
+      w = or and w 0xffff0000 131
+      to1 = kvPut to1 w
+      put kvBent 0 2
+    else
+      to1 = kvPut to1 w
+    end
+    for i ulong sub n 1 bound 65536
+      to1 = kvPut to1 kvGet add p mul add i 1 4
+    end
+    p = add p mul n 4
+  end
+  ret to1
+end
+
+fn main to int
+  tdInitAll
+  b = new uchar 1024 0
+  n = argread 1 b 0 1024
+  o = new uchar 8 0
+  m = argread 2 o 0 8
+  if or le n 0 ne m 1
+    kvBad
+  end
+  if ne ctLoadFile b ulong n 0
+    kvBad
+  end
+  p = new uchar 1024 0
+  k = argread 3 p 0 1024
+  if le k 0
+    kvBad
+  end
+  if gt argcnt 4
+    put kvBent 0 1
+  end
+  cid = ctFindChip kvChip len kvChip
+  if ne tsEmitVkToBuf cid ulong sub get o 0 48 0 TB_OK
+    kvBad
+  end
+  nb = get ts_st 5
+  grown = enlarge kvB mul 4 nb
+  if lt grown 0
+    kvBad
+  end
+  nb = kvKeep nb
+  fd = fopen p 0 ulong k 577 420
+  if lt fd 0
+    kvBad
+  end
+  if ne write int fd kvB 0 nb long nb
+    kvBad
+  end
+  z = fclose int fd
+  z = z
+  ret 0
+end

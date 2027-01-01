@@ -3,11 +3,12 @@
 # Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
 # Atlas at the direction of Drake Stapleton
 # Builds everything for this machine and checks it. Ends with SPIR_BLOOD_CHECK PASS.
-# Runs the Vulkan kernels on every device the Vulkan driver lists. SPIR_GPU=0 skips that part.
+# Runs the Vulkan kernels on every device the Vulkan driver lists, and the Llama runtime on the one it picks.
+# SPIR_GPU=0 skips both. The trained model is checked once sh get-model.sh has fetched it, or from MODEL=folder.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd); cd "$ROOT"
 T=$(mktemp -d); trap 'rc=$?; wait; rm -rf "$T"; exit $rc' EXIT; trap 'exit 130' INT TERM
-N=0; ok() { N=$((N + 1)); echo "PASS $*"; }; no() { echo "SPIR_BLOOD_CHECK FAIL $*" >&2; exit 1; }; skip() { echo "NOT_RUN $*"; }
+N=0; ok() { N=$((N + 1)); echo "PASS $*"; }; no() { echo "SPIR_BLOOD_CHECK FAIL $*" >&2; exit 1; }; S=0; skip() { S=$((S + 1)); echo "NOT_RUN $*"; }
 OMC=$(sh get-omc.sh); case "$OMC" in /*) ;; *) OMC=$ROOT/$OMC ;; esac; export OMC; B=$T/b
 sha256sum --quiet -c SOURCES.sha256 || no "omega/ differs from SOURCES.sha256"
 ok "source matches SOURCES.sha256, $(wc -l < SOURCES.sha256 | tr -d ' ') files"
@@ -61,9 +62,25 @@ if [ "${SPIR_GPU:-1}" = 1 ] && command -v python3 >/dev/null 2>&1 && python3 -I 
     case "$kind" in *GPU) GPU=PASS ;; esac
   done < "$T/devs"
 else skip "Vulkan devices"; fi
+# The Llama runtime, on the Vulkan device it picks itself: a GPU when there is one. Needs NumPy and spirv-val.
+if [ "${SPIR_GPU:-1}" = 1 ] && [ -s "$T/devs" ] && command -v spirv-val >/dev/null 2>&1 && python3 -I -c 'import numpy' 2>/dev/null; then
+  soft=; ! grep -q 'GPU$' "$T/devs" || soft=--tolerant
+  mkdir "$T/rk" "$T/rt" "$T/rl" "$T/rm"
+  i=0; while [ $i -lt 15 ]; do "$B/kerndump" $i > "$T/k.spv" && spirv-val --target-env vulkan1.1 "$T/k.spv" || no "runtime kernel $i"; i=$((i + 1)); done
+  ok "the official validator accepts the runtime's 15 kernels"
+  V="$B/vkrun"; R="$B/spir-blood"; M=${MODEL:-models/SmolLM2-135M-Instruct}; W="the GPU driver would not open the device, it may be full or busy"
+  # part NAME FILE command...: 0 passed, 1 the device would not open. Anything else stops the check.
+  part() { w=$1; f=$2; shift 2; rc=0; python3 "$@" > "$f" 2>&1 || rc=$?; [ $rc -ne 75 ] || { skip "$w, $W"; return 1; }; [ $rc -eq 0 ] || no "$w: $(grep -v '^PASS' "$f" | tail -3)"; }
+  part "float kernels from Omega" "$T/r1" check/kernels.py "$V" "$B/emit" "$T/rk" $soft && ok "Omega runs 7 float kernels: $(grep -vc 'planted\|, 0 differ' "$T/r1" || :) within rounding, the rest bit exact, planted faults caught"
+  part "tile kernels from Omega" "$T/r2" check/tiles.py "$V" "$B/tilevk" omega/seed/ng/target/chips.tsv "$T/rt" $soft && ok "Omega runs 8 tile kernels: $(grep -vc 'planted\|, 0 differ' "$T/r2" || :) within rounding, the rest bit exact, planted faults caught"
+  part "Llama runtime" "$T/r3" check/llama.py "$R" "$T/rl" $soft && ok "Llama runtime, $(sed -n 's/^device: //p' "$T/r3"): $(grep -c textbook "$T/r3") small models agree with two references"
+  if [ -f "$T/rl/m3/config.json" ]; then part "server" "$T/r4" check/server.py "$R" "$T/rl/m3" && ok "server, $(grep -c '^PASS' "$T/r4") requests answered or refused correctly"; fi
+  if [ -f "$M/model.safetensors" ]; then part "trained model" "$T/r5" check/model.py "$R" "$M" "$T/rm" && { sed 's/^PASS /  /' "$T/r5"; ok "trained model"; }
+  else skip "trained model, run sh get-model.sh first"; fi
+else skip "Llama runtime, needs a Vulkan driver, spirv-val and NumPy"; fi
 ra=0; wait $pa || ra=$?; rb=0; wait $pb || rb=$?
 [ $ra -eq 0 ] && grep -q 'GATE PASS' "$T/ga" || no "LLM kernel gate: $(tail -2 "$T/ga")"
 ok "LLM kernel gate, $(grep -c 'PASS software sweep' "$T/ga") kernels bit exact, every planted fault caught"
 [ $rb -eq 0 ] && grep -q 'SPIRV-CHECK PASS' "$T/gb" || no "math kernel gate: $(tail -2 "$T/gb")"
 ok "math kernel gate, $(grep -c 'wrong=0' "$T/gb") kernel forms bit exact, planted faults caught"
-echo "SPIR_BLOOD_CHECK PASS checks=$N vulkan_gpu=$GPU opencl_gpu=NOT_RUN"
+echo "SPIR_BLOOD_CHECK PASS checks=$N not_run=$S vulkan_gpu=$GPU opencl_gpu=NOT_RUN"

@@ -1,0 +1,51 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton
+note src/gen.om: greedy generation over src/llama.om. mPrompt holds the prompt and mOut the result.
+extern "libc.so.6" "write" fn mWriteAt packed 3 to long
+
+global mPrompt ulong 131072
+global mOut ulong 131072
+
+note mGen: run the n prompt tokens of mPrompt, then up to m greedy tokens into mOut. Returns how many.
+note With lf 0 or more, the logits of every sampled position are appended to that file.
+fn mGen M edit uchar * L edit f32 * n ulong m ulong lf int to ulong
+  for i ulong n bound 131072
+    lmStep M get mPrompt i i eq add i 1 n
+  end
+  a = new ulong 3 0
+  made = ulong 0
+  pos = n
+  while lt made m bound 131072
+    lmLogits L
+    if ge lf 0
+      put a 0 ulong lf
+      put a 1 lmAddrF L 0 0
+      put a 2 mul get lmC 6 4
+      w = mWriteAt a
+      w = w
+    end
+    t = lmBest L
+    put mOut made t
+    made = add made 1
+    if or eq t get lmC 9 or ge made m ge pos get lmC 7
+      break
+    end
+    lmStep M t pos true
+    pos = add pos 1
+  end
+  ret made
+end
+
+note mCheck: does the prompt of n tokens fit, and is each in the vocabulary? 0 yes, 1 too long, 2 bad token
+fn mCheck n ulong to ulong
+  if or eq n 0 gt n get lmC 7
+    ret 1
+  end
+  for i ulong n bound 131072
+    if ge get mPrompt i get lmC 6
+      ret 2
+    end
+  end
+  ret 0
+end
+

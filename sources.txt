@@ -19,6 +19,8 @@ gpu/tile/sm90_kern.om
 gpu/tile/emit_sm90.om
 gpu/tile/emit_a64.om
 gpu/targets.om
+om/gpu/engine/config.om
+om/gpu/engine/safetensors.om
 seed/ng/target
 om/encoder/bw_enc_sm121.om
 seed/build/common.om

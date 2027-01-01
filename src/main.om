@@ -1,0 +1,275 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton
+note src/main.om: spir-blood, a Llama runtime for Vulkan devices. Composes last.
+note   spir-blood MODEL_DIR --ids 1,2,3 [--n COUNT] [--logits FILE]     generate and print token numbers
+note   spir-blood MODEL_DIR --chat TEXT [--n COUNT]                      answer one chat message
+note   spir-blood MODEL_DIR --text TEXT [--n COUNT]                      continue the text
+note   spir-blood MODEL_DIR --tokens TEXT                                the text as token numbers; no GPU needed
+note   spir-blood MODEL_DIR --serve PORT                                answer HTTP requests on 127.0.0.1
+note Options for both: --ctx N, --device N, --staging (upload through a staging buffer even on shared memory)
+text mUse "usage: spir-blood MODEL_DIR (--chat TEXT | --text TEXT | --ids 1,2,3 | --tokens TEXT | --serve PORT) [--n COUNT] [--logits FILE] [--ctx N] [--device N] [--staging]\n"
+text mIds "--ids"
+text mChat "--chat"
+text mText "--text"
+text mToks "--tokens"
+text mUser "user\n"
+text mNoTok "spir-blood: this model has no tokenizer.json that this program reads; use --ids\n"
+text mNoChat "spir-blood: this model's chat template is not one this program has; use --text\n"
+text mN "--n"
+text mLog "--logits"
+text mServe "--serve"
+text mCtx "--ctx"
+text mDev "--device"
+text mStag "--staging"
+text mLong "spir-blood: the prompt does not fit the context\n"
+text mRange "spir-blood: a token number is outside the vocabulary\n"
+text mLoaded "device: "
+text mNl "\n"
+text mSp " "
+
+fn mArgIs i ulong t view uchar * to bool
+  b = new uchar 1024 0
+  n = argread i b 0 1024
+  if ne n long len t
+    ret false
+  end
+  for k ulong len t bound 64
+    if ne get b k get t k
+      ret false
+    end
+  end
+  ret true
+end
+
+note mNums: comma separated numbers of argument i into mPrompt; how many
+fn mNums i ulong to ulong
+  b = new uchar 65536 0
+  n = argread i b 0 65536
+  if le n 0
+    ret 0
+  end
+  c = ulong 0
+  v = ulong 0
+  any = false
+  for k ulong ulong n bound 65536
+    d = ulong get b k
+    if eq d 44
+      put mPrompt c v
+      c = add c 1
+      v = ulong 0
+      any = false
+    else
+      if or lt d 48 gt d 57
+        vkDie mUse 2
+      end
+      v = add mul v 10 sub d 48
+      any = true
+    end
+  end
+  if any
+    put mPrompt c v
+    c = add c 1
+  end
+  ret c
+end
+
+fn mNum i ulong to ulong
+  n = mNums i
+  if ne n 1
+    vkDie mUse 2
+  end
+  ret get mPrompt 0
+end
+
+fn mPutNum fd int v ulong to void
+  b = new uchar 24 48
+  p = ulong 20
+  x = v
+  while or gt x 0 eq p 20 bound 20
+    p = sub p 1
+    put b p uchar add 48 rem x 10
+    x = div x 10
+  end
+  w = write fd b p sub 20 p
+  w = w
+end
+
+note mShow: the text of the got generated tokens
+fn mShow got ulong to void
+  S = new uchar 524288 0
+  n = srvDecode S got
+  w = write 1 S 0 n
+  w = write 1 mNl 0 1
+  w = w
+end
+
+note mWords: argument i as a prompt in mPrompt, as a chat message when chat is set; how many tokens
+fn mWords i ulong chat bool to ulong
+  tkLoad
+  if ne get tkState 0 1
+    vkDie mNoTok 3
+  end
+  put ctInN 0 0
+  if chat
+    if eq get tkChat 0 0
+      vkDie mNoChat 3
+    end
+    tkBegin false
+    put ctInN 0 0
+    for k ulong len mUser
+      ctIn1 get mUser k
+    end
+  end
+  b = new uchar 131072 0
+  n = argread i b 0 131072
+  if gt n 0
+    for k ulong ulong n bound 131072
+      ctIn1 get b k
+    end
+  end
+  if chat
+    tkSay
+    tkAsk
+  else
+    put ctN 0 0
+    ctEncode 0 get ctInN 0
+  end
+  ret tkPrompt
+end
+
+fn main to int
+  M = new uchar VKM 0
+  L = new f32 LM_OUT 0.0f32
+  ac = ulong argcnt
+  if lt ac 4
+    vkDie mUse 2
+  end
+  d = new uchar 512 0
+  dn = argread 1 d 0 500
+  if le dn 0
+    vkDie mUse 2
+  end
+  for i ulong ulong dn bound 512
+    put engModelDir i get d i
+  end
+  put engModelDirLen 0 ulong dn
+  ids = ulong 0
+  words = ulong 0
+  chat = false
+  only = false
+  count = ulong 16
+  port = ulong 0
+  ctx = ulong 0
+  dev = ulong 99
+  lf = int -1
+  stag = false
+  i = ulong 2
+  while lt i ac bound 64
+    if mArgIs i mStag
+      stag = true
+      i = add i 1
+      continue
+    end
+    if ge add i 1 ac
+      vkDie mUse 2
+    end
+    j = add i 1
+    known = false
+    if mArgIs i mIds
+      ids = j
+      known = true
+    end
+    if mArgIs i mText
+      words = j
+      known = true
+    end
+    if mArgIs i mChat
+      words = j
+      chat = true
+      known = true
+    end
+    if mArgIs i mToks
+      words = j
+      only = true
+      known = true
+    end
+    if mArgIs i mN
+      count = mNum j
+      known = true
+    end
+    if mArgIs i mServe
+      port = mNum j
+      known = true
+    end
+    if mArgIs i mCtx
+      ctx = mNum j
+      known = true
+    end
+    if mArgIs i mDev
+      dev = mNum j
+      known = true
+    end
+    if mArgIs i mLog
+      pn = argread j d 0 512
+      lf = int fopen d 0 ulong pn 577 420
+      known = true
+    end
+    if not known
+      vkDie mUse 2
+    end
+    i = add i 2
+  end
+  n = ulong 0
+  if ne words 0
+    n = mWords words chat
+  end
+  if only
+    for k ulong n bound 131072
+      if gt k 0
+        w = write 1 mSp 0 1
+      end
+      mPutNum 1 get mPrompt k
+    end
+    w = write 1 mNl 0 1
+    ret 0
+  end
+  lmLoad M ctx dev stag
+  w = write 2 mLoaded 0 len mLoaded
+  e = ulong 0
+  while and lt e 255 ne get vkName e 0 bound 256
+    put M e get vkName e
+    e = add e 1
+  end
+  w = write 2 M 0 e
+  w = write 2 mNl 0 1
+  if ne port 0
+    srvRun M L port
+    ret 1
+  end
+  if eq words 0
+    n = mNums ids
+  end
+  bad = mCheck n
+  if eq bad 1
+    vkDie mLong 2
+  end
+  if eq bad 2
+    vkDie mRange 2
+  end
+  got = mGen M L n count lf
+  if ne words 0
+    mShow got
+    vkClose
+    ret 0
+  end
+  for k ulong got bound 131072
+    if gt k 0
+      w = write 1 mSp 0 1
+    end
+    mPutNum 1 get mOut k
+  end
+  w = write 1 mNl 0 1
+  w = w
+  vkClose
+  ret 0
+end

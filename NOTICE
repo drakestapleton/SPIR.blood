@@ -7,3 +7,12 @@ CUDA.blood by the same author, under the same license.
 
 omega/ is copied from omega-mv by sync.sh, by the same author, under the same
 license. SOURCES.sha256 lists every file.
+
+src/kern.om computes exp() with the single precision polynomial coefficients of the
+Cephes Mathematical Library by Stephen L. Moshier (expf).
+
+src/unicode.om lists letter and number ranges of the Unicode Character Database 15.0.0.
+Copyright (c) 1991-2022 Unicode, Inc. Unicode License, https://www.unicode.org/license.txt
+
+check/answers.jsonl holds text written by SmolLM2-135M-Instruct (Hugging Face, Apache-2.0)
+through llama.cpp. The model itself is not part of this repository.
