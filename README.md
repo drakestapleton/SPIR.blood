@@ -12,13 +12,28 @@
 
 # SPIR.blood: LLM kernels in SPIR-V, compiled by Omega
 
-SPIR-V is the kernel format that OpenCL and Vulkan drivers load. Omega writes it straight from Omega source. This is the early stage: the kernels are built and checked in software, and the first GPU run is next.
+SPIR-V is the kernel format that OpenCL and Vulkan drivers load. Omega writes it straight from Omega source. This is the early stage: a Llama runtime with an HTTP server works end to end on software Vulkan, and the first GPU run is next.
 
 <img src="media/brand/header-serve.png" alt="" width="100%">
 
-## Build it
+## Run a Llama model on Vulkan
 
-On Linux x86-64, with `spirv-val` from SPIRV-Tools:
+On Linux x86-64 with a Vulkan driver and `libvulkan.so.1` (Mesa's llvmpipe is enough), and an [omega-mv](https://github.com/drakestapleton/omega-mv) checkout that has the x86-64 library calls (branch `atlas/x86-dllimport`) beside this folder:
+
+```sh
+./build.sh                                                  # builds the compiler, then the runtime
+build/spir-blood MODEL_DIR --ids 1,2,3 --n 16               # token numbers in, token numbers out
+build/spir-blood MODEL_DIR --serve 8080                     # HTTP on 127.0.0.1
+curl -s localhost:8080/v1/completions -d '{"prompt": [1, 2, 3], "max_tokens": 16}'
+```
+
+`MODEL_DIR` holds `config.json` and safetensors files in F32, F16 or BF16. The runtime reads plain Llama models: grouped key heads, tied or separate output weights, split files. Options: `--ctx N`, `--device N`, `--staging`. Generation is greedy and handles one request at a time. Text prompts use `tokenizer.json` with a longest-match encoder; send token numbers when you want your own tokenizer's exact split.
+
+The host program is Omega too: it calls `libvulkan.so.1` directly and writes its 15 SPIR-V kernels in memory at start.
+
+## Emit the tile kernels
+
+With `spirv-val` from SPIRV-Tools:
 
 ```sh
 git clone https://github.com/drakestapleton/omega-mv && cd omega-mv
@@ -48,6 +63,20 @@ seed/out/omc-x86_64 --mode cuda --target spirv --out vecadd.spv < examples/uncol
 | Planted faults | **3 of 3** caught |
 | Tile kernels emitted as SPIR-V and validated | **3** (attention, rotary position, 4-bit matrix-vector) |
 | CUDA-style kernel compiled to SPIR-V and validated | **pass** |
+
+On software Vulkan (Mesa llvmpipe, LLVM 20.1.2), called from Omega. Run them with `checks/run.sh`:
+
+| Check, 2026-12-31 | Result |
+|---|---|
+| Float kernels against NumPy, every output bit | **7 of 7** exact, 7 planted faults found |
+| LLM tile kernels against NumPy, every output bit | **8 of 8** exact |
+| Llama forward pass, small synthetic models (F32, F16, BF16), every logit bit | **5 of 5** exact |
+| The same logits against a float64 Llama | within **7e-7** of the largest logit |
+| 135M-weight synthetic model, 30 layers, 4 tokens | exact, within **4e-6** of float64 |
+| HTTP server | **16 of 16** checks |
+| Khronos validation layer | clean |
+
+The models here carry random weights. A trained checkpoint and a physical GPU come next.
 
 The compiler's SPIR-V also [matched 129 of 129 cases on a CPU OpenCL driver](https://github.com/drakestapleton/omega-mv/tree/main/evidence/IRSPIRV/20261026-4ad014ed3) (PoCL, 2026-10-26, earlier Omega build).
 
@@ -83,9 +112,11 @@ flowchart LR
 
 ## Up next
 
-1. First run on a physical GPU through an OpenCL driver.
-2. Update the live OpenCL runner to the 2.1.7 program layout.
-3. Build the serving endpoint on top.
+1. First run on a physical GPU, through Vulkan and OpenCL.
+2. A trained Llama checkpoint, compared with its reference logits.
+3. Batched prompts, several requests at once, sampling and streaming.
+4. FP8 and 4-bit weights through the tile kernels.
+5. Update the live OpenCL runner to the 2.1.7 program layout.
 
 <img src="media/brand/header-license.png" alt="" width="100%">
 

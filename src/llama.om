@@ -1,0 +1,625 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton
+note src/llama.om: load a Llama model from safetensors and run it token by token on a Vulkan device.
+note Library unit; names start with lm. Composes after src/vk.om, src/kern.om and, from omega-mv,
+note om/gpu/engine/config.om and om/gpu/engine/safetensors.om.
+note
+note Weights stay in their file type (F32, F16 or BF16) on the device. The state buffer holds every activation;
+note one descriptor set per weight buffer is enough, because kernels take offsets as push constants.
+
+extern "libc.so.6" "memcpy" fn lmAddrU a view uint * s ulong n ulong to ulong
+extern "libc.so.6" "memcpy" fn lmGetF d edit f32 * s ulong n ulong to ulong
+extern "libc.so.6" "memcpy" fn lmAddrF a view f32 * s ulong n ulong to ulong
+extern "libc.so.6" "strtod" fn lmStrtod packed 2 to f64
+extern "libm.so.6" "pow" fn lmPow a f64 b f64 to f64
+extern "libm.so.6" "cos" fn lmCos a f64 to f64
+extern "libm.so.6" "sin" fn lmSin a f64 to f64
+
+const LM_MAXLAYER ulong 128
+const LM_OUT ulong 262144
+
+note lmC: 0 hidden, 1 feed-forward, 2 layers, 3 heads, 4 key heads, 5 head size, 6 vocabulary, 7 context,
+note 8 epsilon bits, 9 end token, 10 state buffer, 11 cache buffer, 12 output buffer, 13 weight buffers,
+note 14 attention scale bits, 15 bound pipe + 1, 16 bound set + 1, 17 weight bytes
+global lmC ulong 32
+note lmO: offsets in the state buffer, in floats: 0 x, 1 h, 2 q, 3 k, 4 v, 5 rotated q, 6 attention out,
+note 7 gate, 8 up, 9 scores, 10 rope table, 11 logits, 12 total
+global lmO ulong 16
+note per tensor: weight buffer, word offset, kind (0 f32, 1 f16, 2 bf16)
+global lmTb ulong 1216
+global lmTo ulong 1216
+global lmTk ulong 1216
+global lmTi ulong 1216
+global lmSets ulong 64
+global lmWb ulong 64
+global lmErrBuf uchar 256
+
+text lmTcfg "llama: cannot read config.json\n"
+text lmTarch "llama: this model goes beyond plain Llama (rope scaling, biases, experts, quantization or size)\n"
+text lmTst "llama: cannot read the safetensors files\n"
+text lmTmiss "llama: missing or wrong tensor: "
+text lmTbig "llama: a tensor or the key and value cache is larger than this device's storage buffer limit; try a smaller --ctx\n"
+text lmTnl "\n"
+text lmKscal "\"rope_scaling\""
+text lmKtype "\"rope_type\""
+text lmN0 "embed_tokens.weight"
+text lmN1 "norm.weight"
+text lmN2 "lm_head.weight"
+text lmL0 "input_layernorm.weight"
+text lmL1 "self_attn.q_proj.weight"
+text lmL2 "self_attn.k_proj.weight"
+text lmL3 "self_attn.v_proj.weight"
+text lmL4 "self_attn.o_proj.weight"
+text lmL5 "post_attention_layernorm.weight"
+text lmL6 "mlp.gate_proj.weight"
+text lmL7 "mlp.up_proj.weight"
+text lmL8 "mlp.down_proj.weight"
+text lmLb "self_attn.q_proj.bias"
+
+fn lmUp64 x ulong to ulong
+  ret and add x 63 sub ulong 0 64
+end
+
+note lmConfig: read config.json of engModelDir; a model beyond plain Llama stops here
+fn lmConfig ctx ulong to void
+  if not engLoadConfig
+    vkDie lmTcfg 3
+  end
+  n = get engCfgLen 0
+  bad = or ne get engSpec MS_ARCH 0 or ne get engSpec MS_QK_NORM 0 or ne get engSpec MS_QUANT 0 ne get engSpec MS_NEXP 0
+  p = engFindKey 0 n lmKscal
+  if gt p 0
+    if ne get engCfgBuf p 110
+      bad = true
+    end
+  end
+  p = engFindKey 0 n lmKtype
+  if gt p 0
+    if ne get engCfgBuf add p 1 100
+      bad = true
+    end
+  end
+  if bad
+    vkDie lmTarch 4
+  end
+  if eq engFindKey 0 n engKRopeTheta 0
+    put engSpec MS_ROPE_THETA 10000
+  end
+  put lmC 0 get engSpec MS_H
+  put lmC 1 get engSpec MS_I
+  put lmC 2 get engSpec MS_LAYERS
+  put lmC 3 get engSpec MS_NQ
+  put lmC 4 get engSpec MS_NKV
+  put lmC 5 get engSpec MS_HD
+  put lmC 6 get engSpec MS_VOCAB
+  c = get engSpec MS_MAX_CTX
+  want = ctx
+  if eq want 0
+    want = ulong 2048
+  end
+  if gt c want
+    c = want
+  end
+  put lmC 7 c
+  eps = f64 0.000001
+  p = engFindKey 0 n engKEps
+  if gt p 0
+    eps = lmNum p
+  end
+  put lmC 8 ulong bitcast uint f32 eps
+  put lmC 14 ulong bitcast uint f32 div 1.0f64 fsqrt f64 get lmC 5
+  put lmC 9 0xffffffff
+  if gt engFindKey 0 n engKEosId 0
+    put lmC 9 get engSpec MS_EOS_ID
+  end
+  if or gt get lmC 2 LM_MAXLAYER or eq get lmC 3 0 or eq get lmC 2 0 gt get lmC 6 LM_OUT
+    vkDie lmTarch 4
+  end
+  if or eq get lmC 4 0 or ne rem get lmC 3 get lmC 4 0 or ne and get lmC 5 1 0 ne and get lmC 0 1 0
+    vkDie lmTarch 4
+  end
+end
+
+note lmNum: the JSON number at offset p of the config
+fn lmNum p ulong to f64
+  a = new ulong 2 0
+  put a 0 add cAddr engCfgBuf 0 0 p
+  ret lmStrtod a
+end
+
+note lmName: tensor t by name: its index in the safetensors table, or a negative number
+fn lmFind t ulong to long
+  if eq t 0
+    ret stFindCanon lmN0 len lmN0
+  end
+  if eq t 1
+    ret stFindCanon lmN1 len lmN1
+  end
+  if eq t 2
+    ret stFindCanon lmN2 len lmN2
+  end
+  l = div sub t 3 9
+  k = rem sub t 3 9
+  if eq k 0
+    ret stFindLayer l lmL0
+  end
+  if eq k 1
+    ret stFindLayer l lmL1
+  end
+  if eq k 2
+    ret stFindLayer l lmL2
+  end
+  if eq k 3
+    ret stFindLayer l lmL3
+  end
+  if eq k 4
+    ret stFindLayer l lmL4
+  end
+  if eq k 5
+    ret stFindLayer l lmL5
+  end
+  if eq k 6
+    ret stFindLayer l lmL6
+  end
+  if eq k 7
+    ret stFindLayer l lmL7
+  end
+  ret stFindLayer l lmL8
+end
+
+fn lmMissing t ulong to void
+  b = new uchar 8 48
+  put b 0 uchar add 48 rem div t 1000 10
+  put b 1 uchar add 48 rem div t 100 10
+  put b 2 uchar add 48 rem div t 10 10
+  put b 3 uchar add 48 rem t 10
+  put b 4 10
+  w = write 2 lmTmiss 0 len lmTmiss
+  w = write 2 b 0 5
+  w = w
+  exit 4
+end
+
+note lmShape: rows and columns that tensor t must have (a norm has one row), packed rows * 2^32 + columns
+fn lmShape t ulong to ulong
+  d = get lmC 0
+  if or eq t 0 eq t 2
+    ret or shl get lmC 6 32 d
+  end
+  if eq t 1
+    ret or shl d 32 0
+  end
+  k = rem sub t 3 9
+  if or eq k 0 eq k 5
+    ret or shl d 32 0
+  end
+  if eq k 1
+    ret or shl mul get lmC 3 get lmC 5 32 d
+  end
+  if or eq k 2 eq k 3
+    ret or shl mul get lmC 4 get lmC 5 32 d
+  end
+  if eq k 4
+    ret or shl d 32 mul get lmC 3 get lmC 5
+  end
+  if eq k 8
+    ret or shl d 32 get lmC 1
+  end
+  ret or shl get lmC 1 32 d
+end
+
+note lmPlan: place every tensor in weight buffers no larger than cap. Norms take four bytes a value.
+fn lmPlan nt ulong cap ulong to void
+  cur = ulong 0
+  used = ulong 0
+  total = ulong 0
+  for t ulong nt bound 2048
+    i = lmFind t
+    if and lt i 0 eq t 2
+      note tied embeddings: the output layer reads the embedding
+      put lmTi t 0xffffffff
+      put lmTb t get lmTb 0
+      put lmTo t get lmTo 0
+      put lmTk t get lmTk 0
+      continue
+    end
+    if lt i 0
+      lmMissing t
+    end
+    u = ulong i
+    want = lmShape t
+    if or ne shl get stDim0 u 32 and want 0xffffffff00000000 ne get stDim1 u and want 0xffffffff
+      lmMissing t
+    end
+    kind = ulong 9
+    dt = get stDtype u
+    if eq dt DT_F32
+      kind = ulong 0
+    end
+    if eq dt DT_F16
+      kind = ulong 1
+    end
+    if eq dt DT_BF16
+      kind = ulong 2
+    end
+    if eq kind 9
+      lmMissing t
+    end
+    sz = get stByteLen u
+    norm = eq and want 0xffffffff 0
+    vals = get stDim0 u
+    if not norm
+      vals = mul vals get stDim1 u
+    end
+    if eq kind 0
+      vals = mul vals 2
+    end
+    if ne mul vals 2 sz
+      lmMissing t
+    end
+    if norm
+      sz = mul get stDim0 u 4
+    end
+    room = and add sz 255 sub ulong 0 256
+    if gt room cap
+      vkDie lmTbig 4
+    end
+    if gt add used room cap
+      put lmWb cur used
+      cur = add cur 1
+      if ge cur 60
+        vkDie lmTbig 4
+      end
+      used = ulong 0
+    end
+    put lmTi t u
+    put lmTb t cur
+    put lmTo t div used 4
+    put lmTk t kind
+    used = add used room
+    total = add total sz
+  end
+  put lmWb cur used
+  put lmC 13 add cur 1
+  put lmC 17 total
+end
+
+note lmHalf: a 16-bit float (kind 1 f16, 2 bf16) as binary32 bits
+fn lmHalf kind ulong h ulong to uint
+  if eq kind 2
+    ret uint shl h 16
+  end
+  s = shl and h 0x8000 16
+  e = and shr h 10 31
+  m = and h 1023
+  if eq e 0
+    v = mul f32 m bitcast f32 uint 0x33800000
+    ret or uint s bitcast uint v
+  end
+  if eq e 31
+    ret uint or s or 0x7f800000 shl m 13
+  end
+  ret uint or s or shl add e 112 23 shl m 13
+end
+
+note lmNorm: read norm tensor t, widen it to f32 and write it to its weight buffer
+fn lmNorm M edit uchar * t ulong fd int to bool
+  b = new uchar 65536 0
+  o = new uint 16384 0
+  u = get lmTi t
+  n = get stDim0 u
+  if gt n 16384
+    ret false
+  end
+  sz = get stByteLen u
+  g = pread fd b 0 sz long get stByteOff u
+  if ne g long sz
+    ret false
+  end
+  k = get lmTk t
+  for i ulong n bound 16384
+    if eq k 0
+      put o i get uint b mul i 4
+    else
+      put o i lmHalf k ulong get ushort b mul i 2
+    end
+  end
+  vkWrite M get lmWb get lmTb t mul get lmTo t 4 lmAddrU o 0 0 mul n 4
+  ret true
+end
+
+note lmWeights: fill the weight buffers from the files
+fn lmWeights M edit uchar * nt ulong to void
+  for s ulong get lmC 13 bound 64
+    put lmWb s vkBuf M get lmWb s false
+  end
+  for t ulong nt bound 2048
+    u = get lmTi t
+    if ne u 0xffffffff
+      fd = stOpenFile get stFileId u
+      if lt fd 0
+        vkDie lmTst 3
+      end
+      ok = true
+      if eq lmShape t shl get stDim0 u 32
+        ok = lmNorm M t fd
+      else
+        put vkH 21 get stByteLen u
+        ok = vkFill M get lmWb get lmTb t mul get lmTo t 4 fd get stByteOff u
+      end
+      if not ok
+        vkDie lmTst 3
+      end
+    end
+  end
+  stCloseCached
+end
+
+note lmState: lay out the state buffer and make it, the cache, the output buffer and the descriptor sets
+fn lmState M edit uchar * cap ulong to void
+  d = get lmC 0
+  qn = mul get lmC 3 get lmC 5
+  kn = mul get lmC 4 get lmC 5
+  s = new ulong 12 0
+  put s 0 d
+  put s 1 d
+  put s 2 qn
+  put s 3 kn
+  put s 4 kn
+  put s 5 qn
+  put s 6 qn
+  put s 7 get lmC 1
+  put s 8 get lmC 1
+  put s 9 mul get lmC 3 get lmC 7
+  put s 10 mul get lmC 5 get lmC 7
+  put s 11 get lmC 6
+  o = ulong 0
+  for i ulong 12
+    put lmO i o
+    o = add o lmUp64 get s i
+  end
+  put lmO 12 o
+  cb = mul mul mul get lmC 2 get lmC 7 kn 8
+  if or gt cb cap gt mul o 4 cap
+    vkDie lmTbig 4
+  end
+  put lmC 10 vkBuf M mul o 4 false
+  put lmC 11 vkBuf M cb false
+  put lmC 12 vkBuf M mul get lmC 6 4 true
+  for w ulong get lmC 13 bound 64
+    put lmSets w vkSet M get lmWb w get lmC 10 get lmC 11 get lmC 12
+  end
+end
+
+note lmRope: cos in the first half and sin in the second half of a row of head-size floats per position
+fn lmRope M edit uchar * to void
+  r = new f32 4096 0.0f32
+  hd = get lmC 5
+  if gt hd 4096
+    vkDie lmTarch 4
+  end
+  half = div hd 2
+  theta = f64 get engSpec MS_ROPE_THETA
+  for p ulong get lmC 7 bound 131072
+    for i ulong half bound 2048
+      inv = f32 div 1.0f64 lmPow theta div f64 mul i 2 f64 hd
+      a = f64 mul f32 p inv
+      put r i f32 lmCos a
+      put r add i half f32 lmSin a
+    end
+    vkWrite M get lmC 10 mul add get lmO 10 mul p hd 4 lmAddrF r 0 0 mul hd 4
+  end
+end
+
+fn lmPipes M edit uchar * to void
+  for k ulong KN_COUNT
+    knMake k
+    id = vkPipe M lmAddrU knOut 0 0 mul get knN 0 4
+    id = id
+  end
+end
+
+note lmLoad: everything before the first token. engModelDir names the model; ctx 0 picks up to 2048.
+fn lmLoad M edit uchar * ctx ulong device ulong staging bool to void
+  lmConfig ctx
+  if not stIndexModel
+    vkDie lmTst 3
+  end
+  if ge stFindLayer 0 lmLb 0
+    vkDie lmTarch 4
+  end
+  vkInit M device 64 staging
+  cap = get vkH 14
+  if gt cap 2147483392
+    cap = ulong 2147483392
+  end
+  cap = and cap sub ulong 0 256
+  nt = add 3 mul get lmC 2 9
+  lmPlan nt cap
+  lmWeights M nt
+  lmState M cap
+  lmRope M
+  lmPipes M
+end
+
+fn lmP M edit uchar * i ulong v ulong to void
+  put uint M add VKO_PUSH mul i 4 uint v
+end
+
+note lmGo: dispatch kernel k over weight buffer w with the push constants in M
+fn lmGo M edit uchar * k ulong w ulong x ulong y ulong to void
+  if ne get lmC 15 add k 1
+    vkUsePipe k
+    put lmC 15 add k 1
+  end
+  if ne get lmC 16 add w 1
+    vkUseSet M get lmSets w
+    put lmC 16 add w 1
+  end
+  vkPush
+  vkDispatch x y 1
+end
+
+fn lmG64 n ulong to ulong
+  ret div add n 63 64
+end
+
+note lmMat: state[to] = W(t) state[from]
+fn lmMat M edit uchar * t ulong from ulong dst ulong to void
+  s = lmShape t
+  lmP M 0 get lmTo t
+  lmP M 1 and s 0xffffffff
+  lmP M 2 shr s 32
+  lmP M 3 from
+  lmP M 4 dst
+  lmGo M add 3 get lmTk t get lmTb t lmG64 shr s 32 1
+end
+
+fn lmNrm M edit uchar * t ulong from ulong dst ulong to void
+  lmP M 0 get lmTo t
+  lmP M 1 get lmC 0
+  lmP M 2 from
+  lmP M 3 dst
+  lmP M 4 get lmC 8
+  lmGo M 6 get lmTb t 1 1
+end
+
+fn lmAddTo M edit uchar * a ulong b ulong n ulong k ulong to void
+  lmP M 0 a
+  lmP M 1 b
+  lmP M 2 n
+  lmGo M k 0 lmG64 n 1
+end
+
+note lmAttend: scores, softmax and weighted values of layer l at position pos
+fn lmAttend M edit uchar * l ulong pos ulong to void
+  hd = get lmC 5
+  nh = get lmC 3
+  kn = mul get lmC 4 hd
+  kb = mul mul mul l get lmC 7 kn 2
+  vb = add kb mul get lmC 7 kn
+  rep = div nh get lmC 4
+  lmP M 0 get lmO 2
+  lmP M 1 get lmO 5
+  lmP M 2 hd
+  lmP M 3 nh
+  lmP M 4 add get lmO 10 mul pos hd
+  lmGo M 7 0 lmG64 mul nh div hd 2 1
+  lmP M 0 get lmO 3
+  lmP M 1 add kb mul pos kn
+  lmP M 3 get lmC 4
+  lmGo M 8 0 lmG64 mul get lmC 4 div hd 2 1
+  lmAddTo M get lmO 4 add vb mul pos kn kn 9
+  vkBarrier M
+  lmP M 0 get lmO 5
+  lmP M 1 kb
+  lmP M 2 hd
+  lmP M 3 add pos 1
+  lmP M 4 get lmO 9
+  lmP M 5 get lmC 7
+  lmP M 6 get lmC 14
+  lmP M 7 kn
+  lmP M 8 rep
+  lmGo M 10 0 lmG64 add pos 1 nh
+  vkBarrier M
+  lmP M 0 get lmO 9
+  lmP M 1 add pos 1
+  lmP M 2 get lmC 7
+  lmGo M 11 0 nh 1
+  vkBarrier M
+  lmP M 0 get lmO 9
+  lmP M 1 vb
+  lmP M 2 hd
+  lmP M 3 add pos 1
+  lmP M 4 get lmO 6
+  lmP M 5 get lmC 7
+  lmP M 7 kn
+  lmP M 8 rep
+  lmP M 9 nh
+  lmGo M 12 0 lmG64 mul nh hd 1
+end
+
+note lmStep: run one token at position pos. With want, its logits are then in the output buffer.
+fn lmStep M edit uchar * tok ulong pos ulong want bool to void
+  vkBegin M
+  put lmC 15 0
+  put lmC 16 0
+  d = get lmC 0
+  x = get lmO 0
+  h = get lmO 1
+  lmP M 0 get lmTo 0
+  lmP M 1 mul tok d
+  lmP M 2 x
+  lmP M 3 d
+  lmGo M get lmTk 0 get lmTb 0 lmG64 d 1
+  for l ulong get lmC 2 bound 128
+    t = add 3 mul l 9
+    vkBarrier M
+    lmNrm M t x h
+    vkBarrier M
+    lmMat M add t 1 h get lmO 2
+    lmMat M add t 2 h get lmO 3
+    lmMat M add t 3 h get lmO 4
+    vkBarrier M
+    lmAttend M l pos
+    vkBarrier M
+    lmMat M add t 4 get lmO 6 h
+    vkBarrier M
+    lmAddTo M x h d 13
+    vkBarrier M
+    lmNrm M add t 5 x h
+    vkBarrier M
+    lmMat M add t 6 h get lmO 7
+    lmMat M add t 7 h get lmO 8
+    vkBarrier M
+    lmAddTo M get lmO 7 get lmO 8 get lmC 1 14
+    vkBarrier M
+    lmMat M add t 8 get lmO 7 h
+    vkBarrier M
+    lmAddTo M x h d 13
+  end
+  if want
+    vkBarrier M
+    lmNrm M 1 x h
+    vkBarrier M
+    lmMat M 2 h get lmO 11
+    vkBarrier M
+    lmFetch M
+  end
+  vkBarrier M
+  vkRun M
+end
+
+note lmFetch: record the copy of the logits to the output buffer
+fn lmFetch M edit uchar * to void
+  a = new ulong 8 0
+  put ulong M VKO_C mul get lmO 11 4
+  put ulong M add VKO_C 8 0
+  put ulong M add VKO_C 16 mul get lmC 6 4
+  put a 0 get vkH 9
+  put a 1 get vkBufH get lmC 10
+  put a 2 get vkBufH get lmC 12
+  put a 3 1
+  put a 4 vkAt VKO_C
+  vkCmdCopyBuffer a
+end
+
+note lmLogits: copy the logits to L
+fn lmLogits L edit f32 * to void
+  x = lmGetF L get vkBufMap get lmC 12 mul get lmC 6 4
+  x = x
+end
+
+note lmBest: the first index of the largest logit
+fn lmBest L view f32 * to ulong
+  best = ulong 0
+  top = get L 0
+  for i ulong get lmC 6 bound 262144
+    v = get L i
+    if gt v top
+      top = v
+      best = i
+    end
+  end
+  ret best
+end

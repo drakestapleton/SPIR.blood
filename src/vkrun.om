@@ -1,0 +1,154 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton
+note src/vkrun.om: run one Vulkan SPIR-V compute module. Composes after src/vk.om.
+note   vkrun MODULE.spv GROUPS OUT_SLOT OUT.bin IN0.bin [IN1.bin [IN2.bin]]
+note Each input file becomes storage buffer 0, 1, 2. Buffer OUT_SLOT is written to OUT.bin after the run;
+note when it is one past the last input it starts as a zero buffer of the first input's size, or of
+note OUT_BYTES when OUT_SLOT is written SLOT:OUT_BYTES.
+
+extern "libc.so.6" "lseek" fn cSeek f int o long w int to long
+extern "libc.so.6" "write" fn cWriteAt packed 3 to long
+
+text rUse "usage: vkrun MODULE.spv GROUPS SLOT[:BYTES] OUT.bin IN0.bin [IN1.bin [IN2.bin]]\n"
+text rIo "vkrun: cannot read or write a file\n"
+text rDev "device: "
+text rNl "\n"
+global rName uchar 4096
+global rSpv uchar 1048576
+global rNum ulong 2
+
+note rOpen: open argument i for reading (w 0) or create it (w 1)
+fn rOpen i ulong w ulong to int
+  b = new uchar 4096 0
+  n = argread i b 0 4095
+  if le n 0
+    ret -1
+  end
+  fl = int 0
+  if ne w 0
+    fl = int 577
+  end
+  ret int fopen b 0 ulong n fl 420
+end
+
+note rArgNum: the number in argument i; rNum 1 takes the part after a colon, or 0
+fn rArgNum i ulong to ulong
+  b = new uchar 64 0
+  n = argread i b 0 64
+  v = ulong 0
+  first = ulong 0
+  seen = false
+  k = ulong 0
+  while lt long k n bound 64
+    c = ulong get b k
+    if eq c 58
+      first = v
+      v = ulong 0
+      seen = true
+    else
+      if or lt c 48 gt c 57
+        vkDie rUse 2
+      end
+      v = add mul v 10 sub c 48
+    end
+    k = add k 1
+  end
+  if seen
+    put rNum 1 v
+    ret first
+  end
+  put rNum 1 0
+  ret v
+end
+
+fn main to int
+  M = new uchar VKM 0
+  spv = new uchar 262144 0
+  sets = new ulong 4 0
+  ac = argcnt
+  if or lt ac 6 gt ac 8
+    vkDie rUse 2
+  end
+  nin = sub ulong ac 5
+  f = rOpen 1 0
+  if lt f 0
+    vkDie rIo 3
+  end
+  got = read f spv 0 262144
+  if lt got 20
+    vkDie rIo 3
+  end
+  c0 = fclose f
+  groups = rArgNum 2
+  slot = rArgNum 3
+  obytes = get rNum 1
+  vkInit M 99 1 false
+  w = write 2 rDev 0 len rDev
+  e = ulong 0
+  while ne get vkName e 0 bound 255
+    e = add e 1
+  end
+  note the name lives in a global: copy it through M
+  for i ulong e bound 256
+    put M i get vkName i
+  end
+  w = write 2 M 0 e
+  w = write 2 rNl 0 1
+  for i ulong nin bound 4
+    g = rOpen add 5 i 0
+    if lt g 0
+      vkDie rIo 3
+    end
+    sz = cSeek g 0 2
+    if le sz 0
+      vkDie rIo 3
+    end
+    id = vkBuf M ulong sz true
+    put sets i id
+    put vkH 21 ulong sz
+    if not vkFill M id 0 g 0
+      vkDie rIo 3
+    end
+    c1 = fclose g
+    c0 = add c0 c1
+  end
+  if gt slot nin
+    vkDie rUse 2
+  end
+  i = nin
+  while lt i 4 bound 4
+    sz2 = get vkBufSz get sets 0
+    if and eq i slot ne obytes 0
+      sz2 = obytes
+    end
+    put sets i vkBuf M sz2 true
+    i = add i 1
+  end
+  s = vkSet M get sets 0 get sets 1 get sets 2 get sets 3
+  p = vkPipe M cAddr spv 0 0 ulong got
+  vkBegin M
+  vkBarrier M
+  vkUsePipe p
+  vkUseSet M s
+  vkPush
+  vkDispatch groups 1 1
+  vkBarrier M
+  vkRun M
+  o = rOpen 4 1
+  if lt o 0
+    vkDie rIo 3
+  end
+  a = new ulong 3 0
+  on = get vkBufSz get sets slot
+  if ne obytes 0
+    on = obytes
+  end
+  put a 0 ulong o
+  put a 1 get vkBufMap get sets slot
+  put a 2 on
+  if ne cWriteAt a long on
+    vkDie rIo 3
+  end
+  vkClose
+  ret int mul 0 c0
+end

@@ -4,3 +4,8 @@ License: MIT (see LICENSE).
 
 render/ and media/brand/src/ draw this page's art in Omega. They come from
 CUDA.blood by the same author, under the same license.
+
+src/kern.om computes exp() with the single precision polynomial coefficients of the
+Cephes Mathematical Library by Stephen L. Moshier (expf).
+
+build.sh compiles units of omega-mv by the same author, under the same license.

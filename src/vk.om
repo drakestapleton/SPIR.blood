@@ -1,0 +1,739 @@
+note SPDX-License-Identifier: MIT
+note Copyright (c) 2026 Drake Stapleton
+note src/vk.om: a Vulkan compute context in Omega for x86-64 Linux.
+note Library unit: no target line, no fn main. Every name starts with vk.
+note One scratch array M (uchar, at least VKM bytes) is made in main and passed along: it holds the
+note structures that Vulkan reads by address. vkMb is its address.
+
+extern "libvulkan.so.1" fn vkCreateInstance packed 3 to int
+extern "libvulkan.so.1" fn vkEnumeratePhysicalDevices packed 3 to int
+extern "libvulkan.so.1" fn vkGetPhysicalDeviceProperties packed 2 to void
+extern "libvulkan.so.1" fn vkGetPhysicalDeviceQueueFamilyProperties packed 3 to void
+extern "libvulkan.so.1" fn vkGetPhysicalDeviceMemoryProperties packed 2 to void
+extern "libvulkan.so.1" fn vkCreateDevice packed 4 to int
+extern "libvulkan.so.1" fn vkGetDeviceQueue packed 4 to void
+extern "libvulkan.so.1" fn vkCreateBuffer packed 4 to int
+extern "libvulkan.so.1" fn vkGetBufferMemoryRequirements packed 3 to void
+extern "libvulkan.so.1" fn vkAllocateMemory packed 4 to int
+extern "libvulkan.so.1" fn vkBindBufferMemory packed 4 to int
+extern "libvulkan.so.1" fn vkMapMemory packed 6 to int
+extern "libvulkan.so.1" fn vkCreateShaderModule packed 4 to int
+extern "libvulkan.so.1" fn vkCreateDescriptorSetLayout packed 4 to int
+extern "libvulkan.so.1" fn vkCreatePipelineLayout packed 4 to int
+extern "libvulkan.so.1" fn vkCreateComputePipelines packed 6 to int
+extern "libvulkan.so.1" fn vkCreateDescriptorPool packed 4 to int
+extern "libvulkan.so.1" fn vkAllocateDescriptorSets packed 3 to int
+extern "libvulkan.so.1" fn vkUpdateDescriptorSets packed 5 to void
+extern "libvulkan.so.1" fn vkCreateCommandPool packed 4 to int
+extern "libvulkan.so.1" fn vkAllocateCommandBuffers packed 3 to int
+extern "libvulkan.so.1" fn vkBeginCommandBuffer packed 2 to int
+extern "libvulkan.so.1" fn vkEndCommandBuffer packed 1 to int
+extern "libvulkan.so.1" fn vkCmdBindPipeline packed 3 to void
+extern "libvulkan.so.1" fn vkCmdBindDescriptorSets packed 8 to void
+extern "libvulkan.so.1" fn vkCmdPushConstants packed 6 to void
+extern "libvulkan.so.1" fn vkCmdDispatch packed 4 to void
+extern "libvulkan.so.1" fn vkCmdPipelineBarrier packed 10 to void
+extern "libvulkan.so.1" fn vkCmdCopyBuffer packed 5 to void
+extern "libvulkan.so.1" fn vkCreateFence packed 4 to int
+extern "libvulkan.so.1" fn vkWaitForFences packed 5 to int
+extern "libvulkan.so.1" fn vkResetFences packed 3 to int
+extern "libvulkan.so.1" fn vkQueueSubmit packed 4 to int
+extern "libvulkan.so.1" fn vkDeviceWaitIdle packed 1 to int
+extern "libvulkan.so.1" fn vkDestroyBuffer packed 3 to void
+extern "libvulkan.so.1" fn vkFreeMemory packed 3 to void
+extern "libvulkan.so.1" fn vkDestroyShaderModule packed 3 to void
+extern "libvulkan.so.1" fn vkDestroyPipeline packed 3 to void
+extern "libvulkan.so.1" fn vkDestroyPipelineLayout packed 3 to void
+extern "libvulkan.so.1" fn vkDestroyDescriptorSetLayout packed 3 to void
+extern "libvulkan.so.1" fn vkDestroyDescriptorPool packed 3 to void
+extern "libvulkan.so.1" fn vkDestroyCommandPool packed 3 to void
+extern "libvulkan.so.1" fn vkDestroyFence packed 3 to void
+extern "libvulkan.so.1" fn vkDestroyDevice packed 2 to void
+extern "libvulkan.so.1" fn vkDestroyInstance packed 2 to void
+extern "libc.so.6" "memcpy" fn cAddr a view uchar * s ulong n ulong to ulong
+extern "libc.so.6" "memcpy" fn cGet d edit uchar * s ulong n ulong to ulong
+extern "libc.so.6" "memcpy" fn cPut packed 3 to ulong
+extern "libc.so.6" "pread" fn cPread packed 4 to long
+
+const VKM ulong 16384
+const VK_MAXBUF ulong 1024
+const VK_MAXPIPE ulong 32
+const VK_BIND ulong 4
+const VK_PUSH ulong 64
+note offsets in M
+const VKO_A ulong 0
+const VKO_B ulong 1024
+const VKO_C ulong 2048
+const VKO_OUT ulong 3072
+const VKO_PUSH ulong 3584
+const VKO_BIG ulong 4096
+
+note vkH: 0 instance, 1 physical device, 2 device, 3 queue, 4 queue family, 5 set layout, 6 pipeline layout,
+note 7 descriptor pool, 8 command pool, 9 command buffer, 10 fence, 11 memory type for storage,
+note 12 memory type for host access, 13 staging buffer index + 1, 14 maxStorageBufferRange, 15 device type,
+note 16 commands recorded, 17 force staging, 18 sets made
+global vkH ulong 32
+global vkMb ulong 1
+global vkName uchar 256
+global vkBufN ulong 1
+global vkBufH ulong 1024
+global vkBufSz ulong 1024
+global vkBufMap ulong 1024
+global vkBufMem ulong 1024
+global vkPipeN ulong 1
+global vkPipeH ulong 32
+
+text vkTfail "vulkan: call failed: "
+text vkTnodev "vulkan: no compute device\n"
+text vkTmem "vulkan: no usable memory type\n"
+text vkTcap "vulkan: table full\n"
+text vkTent "vulkan: no entry point in the module\n"
+text vkTnl "\n"
+
+fn vkDie msg view uchar * code int to void
+  w = write 2 msg 0 len msg
+  w = w
+  exit code
+end
+
+note vkOk: stop with the name of the call when a VkResult is not VK_SUCCESS (a positive status also stops)
+fn vkOk r int what view uchar * to void
+  if ne r 0
+    w = write 2 vkTfail 0 len vkTfail
+    w = write 2 what 0 len what
+    w = write 2 vkTnl 0 1
+    w = w
+    exit 5
+  end
+end
+
+fn vkZero M edit uchar * off ulong n ulong to void
+  i = ulong 0
+  while lt i n bound 65536
+    put M add off i 0
+    i = add i 1
+  end
+end
+
+fn vkAt off ulong to ulong
+  ret add get vkMb 0 off
+end
+
+note vkMemType: the first memory type of mask bits with every flag of want, else 99
+fn vkMemType M view uchar * bits ulong want ulong to ulong
+  n = ulong get uint M VKO_BIG
+  for i ulong n bound 32
+    f = ulong get uint M add add VKO_BIG 4 mul i 8
+    if and eq and shr bits i 1 1 eq and f want want
+      ret i
+    end
+  end
+  ret 99
+end
+
+note vkPick: choose physical device number want, or with want 99 the best kind: discrete, integrated, virtual, CPU
+fn vkPick M edit uchar * want ulong to void
+  a = new ulong 16 0
+  put uint M VKO_OUT 16
+  put a 0 get vkH 0
+  put a 1 vkAt VKO_OUT
+  put a 2 vkAt VKO_BIG
+  r = vkEnumeratePhysicalDevices a
+  n = ulong get uint M VKO_OUT
+  if or lt r 0 eq n 0
+    vkDie vkTnodev 5
+  end
+  list = new ulong 16 0
+  for i ulong n bound 16
+    put list i get ulong M add VKO_BIG mul i 8
+  end
+  best = ulong 0
+  for i ulong n bound 16
+    put a 0 get list i
+    put a 1 vkAt VKO_BIG
+    vkGetPhysicalDeviceProperties a
+    ty = ulong get uint M add VKO_BIG 16
+    score = ulong 1
+    if eq ty 2
+      score = ulong 5
+    end
+    if eq ty 1
+      score = ulong 4
+    end
+    if eq ty 3
+      score = ulong 3
+    end
+    if eq want i
+      score = ulong 9
+    end
+    if gt score best
+      best = score
+      put vkH 1 get list i
+      put vkH 15 ty
+      put vkH 14 ulong get uint M add VKO_BIG 324
+      for k ulong 256
+        put vkName k get M add add VKO_BIG 20 k
+      end
+    end
+  end
+end
+
+note vkQueueFam: the first queue family with compute
+fn vkQueueFam M edit uchar * to void
+  a = new ulong 8 0
+  put uint M VKO_OUT 32
+  put a 0 get vkH 1
+  put a 1 vkAt VKO_OUT
+  put a 2 vkAt VKO_BIG
+  vkGetPhysicalDeviceQueueFamilyProperties a
+  n = ulong get uint M VKO_OUT
+  for i ulong n bound 32
+    if ne and get uint M add VKO_BIG mul i 24 2 0
+      put vkH 4 i
+      ret
+    end
+  end
+  vkDie vkTnodev 5
+end
+
+text vkN1 "vkCreateInstance"
+text vkN2 "vkCreateDevice"
+text vkN3 "vkCreateBuffer"
+text vkN4 "vkAllocateMemory"
+text vkN5 "vkBindBufferMemory"
+text vkN6 "vkMapMemory"
+text vkN7 "vkCreateShaderModule"
+text vkN8 "vkCreateDescriptorSetLayout"
+text vkN9 "vkCreatePipelineLayout"
+text vkN10 "vkCreateComputePipelines"
+text vkN11 "vkCreateDescriptorPool"
+text vkN12 "vkAllocateDescriptorSets"
+text vkN13 "vkCreateCommandPool"
+text vkN14 "vkAllocateCommandBuffers"
+text vkN15 "vkBeginCommandBuffer"
+text vkN16 "vkEndCommandBuffer"
+text vkN17 "vkCreateFence"
+text vkN18 "vkQueueSubmit"
+text vkN19 "vkWaitForFences"
+text vkN20 "vkResetFences"
+
+fn vkInstance M edit uchar * to void
+  a = new ulong 8 0
+  vkZero M 0 VKO_BIG
+  note VkApplicationInfo at B with API version 1.3
+  put uint M add VKO_B 44 4206592
+  note VkInstanceCreateInfo at A
+  put uint M VKO_A 1
+  put ulong M add VKO_A 24 vkAt VKO_B
+  put a 0 vkAt VKO_A
+  put a 2 vkAt VKO_OUT
+  vkOk vkCreateInstance a vkN1
+  put vkH 0 get ulong M VKO_OUT
+end
+
+fn vkDevice M edit uchar * to void
+  a = new ulong 8 0
+  vkZero M 0 VKO_BIG
+  note VkDeviceQueueCreateInfo at B, its priority 1.0 at C
+  put uint M VKO_C 0x3f800000
+  put uint M VKO_B 2
+  put uint M add VKO_B 20 uint get vkH 4
+  put uint M add VKO_B 24 1
+  put ulong M add VKO_B 32 vkAt VKO_C
+  note VkDeviceCreateInfo at A
+  put uint M VKO_A 3
+  put uint M add VKO_A 20 1
+  put ulong M add VKO_A 24 vkAt VKO_B
+  put a 0 get vkH 1
+  put a 1 vkAt VKO_A
+  put a 3 vkAt VKO_OUT
+  vkOk vkCreateDevice a vkN2
+  put vkH 2 get ulong M VKO_OUT
+  put a 0 get vkH 2
+  put a 1 get vkH 4
+  put a 2 0
+  put a 3 vkAt VKO_OUT
+  vkGetDeviceQueue a
+  put vkH 3 get ulong M VKO_OUT
+end
+
+note vkLayouts: one set layout with VK_BIND storage buffers and VK_PUSH bytes of push constants for every kernel
+fn vkLayouts M edit uchar * maxsets ulong to void
+  a = new ulong 8 0
+  vkZero M 0 VKO_BIG
+  for i ulong VK_BIND
+    b = add VKO_B mul i 24
+    put uint M b uint i
+    put uint M add b 4 7
+    put uint M add b 8 1
+    put uint M add b 12 32
+  end
+  put uint M VKO_A 32
+  put uint M add VKO_A 20 uint VK_BIND
+  put ulong M add VKO_A 24 vkAt VKO_B
+  put a 0 get vkH 2
+  put a 1 vkAt VKO_A
+  put a 3 vkAt VKO_OUT
+  vkOk vkCreateDescriptorSetLayout a vkN8
+  put vkH 5 get ulong M VKO_OUT
+  vkZero M 0 VKO_BIG
+  put ulong M VKO_B get vkH 5
+  put uint M VKO_C 32
+  put uint M add VKO_C 8 uint VK_PUSH
+  put uint M VKO_A 30
+  put uint M add VKO_A 20 1
+  put ulong M add VKO_A 24 vkAt VKO_B
+  put uint M add VKO_A 32 1
+  put ulong M add VKO_A 40 vkAt VKO_C
+  vkOk vkCreatePipelineLayout a vkN9
+  put vkH 6 get ulong M VKO_OUT
+  vkZero M 0 VKO_BIG
+  put uint M VKO_B 7
+  put uint M add VKO_B 4 uint mul maxsets VK_BIND
+  put uint M VKO_A 33
+  put uint M add VKO_A 20 uint maxsets
+  put uint M add VKO_A 24 1
+  put ulong M add VKO_A 32 vkAt VKO_B
+  vkOk vkCreateDescriptorPool a vkN11
+  put vkH 7 get ulong M VKO_OUT
+end
+
+fn vkCommands M edit uchar * to void
+  a = new ulong 8 0
+  vkZero M 0 VKO_BIG
+  put uint M VKO_A 39
+  put uint M add VKO_A 16 2
+  put uint M add VKO_A 20 uint get vkH 4
+  put a 0 get vkH 2
+  put a 1 vkAt VKO_A
+  put a 3 vkAt VKO_OUT
+  vkOk vkCreateCommandPool a vkN13
+  put vkH 8 get ulong M VKO_OUT
+  vkZero M 0 VKO_BIG
+  put uint M VKO_A 40
+  put ulong M add VKO_A 16 get vkH 8
+  put uint M add VKO_A 28 1
+  put a 2 vkAt VKO_OUT
+  vkOk vkAllocateCommandBuffers a vkN14
+  put vkH 9 get ulong M VKO_OUT
+  vkZero M 0 VKO_BIG
+  put uint M VKO_A 8
+  put a 2 0
+  vkOk vkCreateFence a vkN17
+  put vkH 10 get ulong M VKO_OUT
+end
+
+note vkInit: everything up to an empty command buffer. want: a device number or 99; maxsets: descriptor sets to come.
+fn vkInit M edit uchar * want ulong maxsets ulong staging bool to void
+  put vkMb 0 cAddr M 0 0
+  vkInstance M
+  vkPick M want
+  vkQueueFam M
+  vkDevice M
+  vkLayouts M maxsets
+  vkCommands M
+  put vkH 17 0
+  if staging
+    put vkH 17 1
+  end
+end
+
+note vkBuf: a storage buffer of sz bytes; its index. host: the program reads it back often, so cached memory first.
+note Device-local memory that the host can map is used in place; other device memory is filled through staging.
+fn vkBuf M edit uchar * sz0 ulong host bool to ulong
+  a = new ulong 8 0
+  id = get vkBufN 0
+  if ge id VK_MAXBUF
+    vkDie vkTcap 5
+  end
+  sz = and add sz0 15 sub ulong 0 16
+  vkZero M 0 VKO_BIG
+  put uint M VKO_A 12
+  put ulong M add VKO_A 24 sz
+  note STORAGE_BUFFER, TRANSFER_SRC, TRANSFER_DST
+  put uint M add VKO_A 32 35
+  put a 0 get vkH 2
+  put a 1 vkAt VKO_A
+  put a 3 vkAt VKO_OUT
+  vkOk vkCreateBuffer a vkN3
+  h = get ulong M VKO_OUT
+  put a 1 h
+  put a 2 vkAt VKO_OUT
+  vkGetBufferMemoryRequirements a
+  need = get ulong M VKO_OUT
+  bits = ulong get uint M add VKO_OUT 16
+  put a 0 get vkH 1
+  put a 1 vkAt VKO_BIG
+  vkGetPhysicalDeviceMemoryProperties a
+  note flags: 1 device local, 2 host visible, 4 host coherent, 8 host cached
+  ty = ulong 99
+  mapped = true
+  if host
+    ty = vkMemType M bits 14
+  else
+    if eq get vkH 17 0
+      ty = vkMemType M bits 7
+    end
+    if eq ty 99
+      ty = vkMemType M bits 1
+      mapped = eq ty 99
+    end
+  end
+  if eq ty 99
+    ty = vkMemType M bits 6
+  end
+  if eq ty 99
+    vkDie vkTmem 5
+  end
+  vkZero M 0 VKO_BIG
+  put uint M VKO_A 5
+  put ulong M add VKO_A 16 need
+  put uint M add VKO_A 24 uint ty
+  put a 0 get vkH 2
+  put a 1 vkAt VKO_A
+  put a 2 0
+  put a 3 vkAt VKO_OUT
+  vkOk vkAllocateMemory a vkN4
+  mem = get ulong M VKO_OUT
+  put a 1 h
+  put a 2 mem
+  put a 3 0
+  vkOk vkBindBufferMemory a vkN5
+  p = ulong 0
+  if mapped
+    put a 1 mem
+    put a 2 0
+    put a 3 0xffffffffffffffff
+    put a 4 0
+    put a 5 vkAt VKO_OUT
+    vkOk vkMapMemory a vkN6
+    p = get ulong M VKO_OUT
+  end
+  put vkBufH id h
+  put vkBufSz id sz
+  put vkBufMem id mem
+  put vkBufMap id p
+  put vkBufN 0 add id 1
+  ret id
+end
+
+note vkSet: a descriptor set over VK_BIND buffers
+fn vkSet M edit uchar * b0 ulong b1 ulong b2 ulong b3 ulong to ulong
+  a = new ulong 8 0
+  vkZero M 0 VKO_BIG
+  put uint M VKO_A 34
+  put ulong M add VKO_A 16 get vkH 7
+  put uint M add VKO_A 24 1
+  put ulong M add VKO_A 32 vkAt VKO_B
+  put ulong M VKO_B get vkH 5
+  put a 0 get vkH 2
+  put a 1 vkAt VKO_A
+  put a 2 vkAt VKO_OUT
+  vkOk vkAllocateDescriptorSets a vkN12
+  s = get ulong M VKO_OUT
+  ids = new ulong 4 0
+  put ids 0 b0
+  put ids 1 b1
+  put ids 2 b2
+  put ids 3 b3
+  vkZero M 0 VKO_BIG
+  for i ulong VK_BIND
+    bi = add VKO_C mul i 24
+    put ulong M bi get vkBufH get ids i
+    put ulong M add bi 16 0xffffffffffffffff
+    w = add VKO_A mul i 64
+    put uint M w 35
+    put ulong M add w 16 s
+    put uint M add w 24 uint i
+    put uint M add w 32 1
+    put uint M add w 36 7
+    put ulong M add w 48 vkAt bi
+  end
+  put a 1 VK_BIND
+  put a 2 vkAt VKO_A
+  put a 3 0
+  put a 4 0
+  vkUpdateDescriptorSets a
+  put vkH 18 add get vkH 18 1
+  ret s
+end
+
+note vkEntry: the offset in M of the entry point name of the module at address p. Its first instructions are read.
+fn vkEntry M edit uchar * p ulong n ulong to ulong
+  a = new ulong 3 0
+  c = n
+  if gt c 4096
+    c = ulong 4096
+  end
+  vkZero M VKO_BIG 4160
+  put a 0 vkAt VKO_BIG
+  put a 1 p
+  put a 2 c
+  x = cPut a
+  x = x
+  k = ulong 20
+  while lt add k 16 c bound 1024
+    w = ulong get uint M add VKO_BIG k
+    if eq and w 65535 15
+      ret add add VKO_BIG k 12
+    end
+    step = mul shr w 16 4
+    if eq step 0
+      break
+    end
+    k = add k step
+  end
+  vkDie vkTent 4
+  ret 0
+end
+
+note vkPipe: a compute pipeline from n bytes of SPIR-V at address p; its index
+fn vkPipe M edit uchar * p ulong n ulong to ulong
+  a = new ulong 8 0
+  id = get vkPipeN 0
+  if ge id VK_MAXPIPE
+    vkDie vkTcap 5
+  end
+  vkZero M 0 VKO_BIG
+  put uint M VKO_A 16
+  put ulong M add VKO_A 24 n
+  put ulong M add VKO_A 32 p
+  put a 0 get vkH 2
+  put a 1 vkAt VKO_A
+  put a 3 vkAt VKO_OUT
+  vkOk vkCreateShaderModule a vkN7
+  m = get ulong M VKO_OUT
+  vkZero M 0 VKO_BIG
+  put uint M VKO_A 29
+  put uint M add VKO_A 24 18
+  put uint M add VKO_A 44 32
+  put ulong M add VKO_A 48 m
+  put ulong M add VKO_A 56 vkAt vkEntry M p n
+  put ulong M add VKO_A 72 get vkH 6
+  put uint M add VKO_A 88 0xffffffff
+  put a 1 0
+  put a 2 1
+  put a 3 vkAt VKO_A
+  put a 4 0
+  put a 5 vkAt VKO_OUT
+  vkOk vkCreateComputePipelines a vkN10
+  put vkPipeH id get ulong M VKO_OUT
+  put a 1 m
+  put a 2 0
+  vkDestroyShaderModule a
+  put vkPipeN 0 add id 1
+  ret id
+end
+
+fn vkBegin M edit uchar * to void
+  a = new ulong 2 0
+  vkZero M 0 128
+  put uint M VKO_A 42
+  put uint M add VKO_A 16 1
+  put a 0 get vkH 9
+  put a 1 vkAt VKO_A
+  vkOk vkBeginCommandBuffer a vkN15
+  put vkH 16 0
+end
+
+fn vkUsePipe id ulong to void
+  a = new ulong 3 0
+  put a 0 get vkH 9
+  put a 1 1
+  put a 2 get vkPipeH id
+  vkCmdBindPipeline a
+end
+
+fn vkUseSet M edit uchar * s ulong to void
+  a = new ulong 8 0
+  put ulong M VKO_OUT s
+  put a 0 get vkH 9
+  put a 1 1
+  put a 2 get vkH 6
+  put a 4 1
+  put a 5 vkAt VKO_OUT
+  vkCmdBindDescriptorSets a
+end
+
+note vkPush: send the VK_PUSH bytes at VKO_PUSH of M
+fn vkPush to void
+  a = new ulong 6 0
+  put a 0 get vkH 9
+  put a 1 get vkH 6
+  put a 2 32
+  put a 4 VK_PUSH
+  put a 5 vkAt VKO_PUSH
+  vkCmdPushConstants a
+end
+
+fn vkDispatch x ulong y ulong z ulong to void
+  a = new ulong 4 0
+  put a 0 get vkH 9
+  put a 1 x
+  put a 2 y
+  put a 3 z
+  vkCmdDispatch a
+  put vkH 16 add get vkH 16 1
+end
+
+note vkBarrier: what was written before is visible to every later kernel, copy and host read
+fn vkBarrier M edit uchar * to void
+  a = new ulong 10 0
+  vkZero M VKO_C 24
+  put uint M VKO_C 46
+  put uint M add VKO_C 16 0x1040
+  put uint M add VKO_C 20 0x3860
+  put a 0 get vkH 9
+  put a 1 0x1800
+  put a 2 0x5800
+  put a 4 1
+  put a 5 vkAt VKO_C
+  vkCmdPipelineBarrier a
+end
+
+note vkRun: end the command buffer, submit it and wait for its fence
+fn vkRun M edit uchar * to void
+  a = new ulong 8 0
+  put a 0 get vkH 9
+  vkOk vkEndCommandBuffer a vkN16
+  vkZero M 0 128
+  put uint M VKO_A 4
+  put uint M add VKO_A 40 1
+  put ulong M add VKO_A 48 vkAt VKO_OUT
+  put ulong M VKO_OUT get vkH 9
+  put a 0 get vkH 3
+  put a 1 1
+  put a 2 vkAt VKO_A
+  put a 3 get vkH 10
+  vkOk vkQueueSubmit a vkN18
+  put ulong M VKO_OUT get vkH 10
+  put a 0 get vkH 2
+  put a 1 1
+  put a 2 vkAt VKO_OUT
+  put a 3 1
+  put a 4 0xffffffffffffffff
+  vkOk vkWaitForFences a vkN19
+  vkOk vkResetFences a vkN20
+end
+
+fn vkCopy M edit uchar * src ulong soff ulong dst ulong n ulong to void
+  a = new ulong 8 0
+  vkBegin M
+  put ulong M VKO_C soff
+  put ulong M add VKO_C 8 get vkH 20
+  put ulong M add VKO_C 16 n
+  put a 0 get vkH 9
+  put a 1 get vkBufH src
+  put a 2 get vkBufH dst
+  put a 3 1
+  put a 4 vkAt VKO_C
+  vkCmdCopyBuffer a
+  vkBarrier M
+  vkRun M
+end
+
+note vkStage: the staging buffer (16 MiB), made on first use
+fn vkStage M edit uchar * to ulong
+  if eq get vkH 13 0
+    put vkH 13 add 1 vkBuf M 16777216 true
+  end
+  ret sub get vkH 13 1
+end
+
+note vkFill: n bytes of file fd from file offset fo into buffer b at offset bo. False on a short read.
+fn vkFill M edit uchar * b ulong bo ulong fd int fo ulong to bool
+  n = get vkH 21
+  a = new ulong 4 0
+  done = ulong 0
+  while lt done n bound 1048576
+    c = sub n done
+    if gt c 16777216
+      c = ulong 16777216
+    end
+    pos = add bo done
+    p = get vkBufMap b
+    st = ulong 0
+    if eq p 0
+      st = vkStage M
+      p = get vkBufMap st
+    else
+      p = add p pos
+    end
+    put a 0 ulong fd
+    put a 1 p
+    put a 2 c
+    put a 3 add fo done
+    g = cPread a
+    if le g 0
+      ret false
+    end
+    if eq get vkBufMap b 0
+      put vkH 20 pos
+      vkCopy M st 0 b ulong g
+    end
+    done = add done ulong g
+  end
+  ret true
+end
+
+note vkWrite: n bytes at address s into buffer b at offset bo
+fn vkWrite M edit uchar * b ulong bo ulong s ulong n ulong to void
+  a = new ulong 3 0
+  done = ulong 0
+  while lt done n bound 1048576
+    c = sub n done
+    if gt c 16777216
+      c = ulong 16777216
+    end
+    p = get vkBufMap b
+    st = ulong 0
+    if eq p 0
+      st = vkStage M
+      p = get vkBufMap st
+    else
+      p = add p add bo done
+    end
+    put a 0 p
+    put a 1 add s done
+    put a 2 c
+    x = cPut a
+    x = x
+    if eq get vkBufMap b 0
+      put vkH 20 add bo done
+      vkCopy M st 0 b c
+    end
+    done = add done c
+  end
+end
+
+note vkClose: wait for the device and give everything back
+fn vkClose to void
+  a = new ulong 3 0
+  put a 0 get vkH 2
+  r = vkDeviceWaitIdle a
+  r = r
+  for i ulong get vkBufN 0 bound 1024
+    put a 1 get vkBufH i
+    vkDestroyBuffer a
+    put a 1 get vkBufMem i
+    vkFreeMemory a
+  end
+  for i ulong get vkPipeN 0 bound 32
+    put a 1 get vkPipeH i
+    vkDestroyPipeline a
+  end
+  put a 1 get vkH 6
+  vkDestroyPipelineLayout a
+  put a 1 get vkH 7
+  vkDestroyDescriptorPool a
+  put a 1 get vkH 5
+  vkDestroyDescriptorSetLayout a
+  put a 1 get vkH 10
+  vkDestroyFence a
+  put a 1 get vkH 8
+  vkDestroyCommandPool a
+  put a 1 0
+  vkDestroyDevice a
+  put a 0 get vkH 0
+  vkDestroyInstance a
+end
