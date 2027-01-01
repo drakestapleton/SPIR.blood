@@ -1,0 +1,6 @@
+SPIR.blood
+Copyright (c) 2026 Drake Stapleton <drake@aienos.com>
+License: MIT (see LICENSE).
+
+render/ and media/brand/src/ draw this page's art in Omega. They come from
+CUDA.blood by the same author, under the same license.
